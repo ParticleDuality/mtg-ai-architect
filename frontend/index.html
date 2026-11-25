@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MTG Commander Architect - AI Agent</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            mtg: {
+              gold: '#c59b27',
+              goldLight: '#e4bf58',
+              white: '#f8f6d8',
+              blue: '#0e68ab',
+              black: '#211e1f',
+              red: '#d3202a',
+              green: '#00733e',
+              surface: '#12141a',
+              card: '#1a1d26',
+              border: '#2c3242'
+            }
+          }
+        }
+      }
+    }
+  </script>
+  </head>
+<body class="bg-[#0b0d13] text-slate-100 min-h-screen selection:bg-amber-500/30 selection:text-amber-200 font-sans antialiased">
+  <div id="root"></div>
+  <script type="module" src="./index.tsx"></script>
+<script type="module" src="/index.js"></script></body>
+</html>
