@@ -1,0 +1,800 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Sparkles,
+  Upload,
+  Layers,
+  BarChart2,
+  Plus,
+  Crown,
+  Share2,
+  Compass
+} from 'lucide-react';
+import {
+  DeckState,
+  DeckCard,
+  ScryfallCard,
+  CardRecommendation,
+  ManaColor,
+  BudgetConstraint,
+  DeckViewMode,
+  EdhrecCommanderData
+} from './types';
+import {
+  fetchCardsBatch,
+  getCardImageUrl,
+  parseCategoryFromType
+} from './services/scryfallService';
+import { askCommanderAgent } from './services/geminiAgentService';
+import { DeckAnalyticsPanel } from './components/DeckAnalyticsPanel';
+import { DeckListView } from './components/DeckListView';
+import { DeckImportModal } from './components/DeckImportModal';
+import { DeckExportModal } from './components/DeckExportModal';
+import { AutoBalanceLandsModal } from './components/AutoBalanceLandsModal';
+import { CardModal } from './components/CardModal';
+import { AgentChatDrawer } from './components/AgentChatDrawer';
+import { RecommendationsTab } from './components/RecommendationsTab';
+import { CardHoverPreview, HoverPreviewState } from './components/CardHoverPreview';
+import { BudgetControlPanel } from './components/BudgetControlPanel';
+
+export default function App() {
+  const [deck, setDeck] = useState<DeckState>(() => {
+    const saved = localStorage.getItem('mtg_commander_deck');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        return {
+          ...parsed,
+          budgetConstraint: parsed.budgetConstraint || {
+            mode: 'per_card',
+            maxPerCardUsd: 2.0,
+            maxTotalDeckUsd: 75,
+            strictBudgetEnforcement: true
+          },
+          viewMode:
+            parsed.viewMode === 'image stacks compact'
+              ? 'image stacks separate'
+              : parsed.viewMode || 'text'
+        };
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    return {
+      name: 'Mi Mazo Commander EDH',
+      commander: null,
+      cards: [],
+      objective: 'Sinergia de contadores +1/+1 y proliferar a bajo costo',
+      targetBudget: 'budget',
+      budgetConstraint: {
+        mode: 'per_card',
+        maxPerCardUsd: 2.0,
+        maxTotalDeckUsd: 75,
+        strictBudgetEnforcement: true
+      },
+      viewMode: 'text'
+    };
+  });
+
+  const [activeTab, setActiveTab] = useState<'deck' | 'recommendations' | 'analytics'>('deck');
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isAutoBalanceModalOpen, setIsAutoBalanceModalOpen] = useState(false);
+  const [previewCard, setPreviewCard] = useState<ScryfallCard | null>(null);
+  const [latestRecommendations, setLatestRecommendations] = useState<CardRecommendation[]>([]);
+  const [edhrecData, setEdhrecData] = useState<EdhrecCommanderData | undefined>(undefined);
+  const [isRethinking, setIsRethinking] = useState(false);
+  const [hasAnalyzed, setHasAnalyzed] = useState(false);
+  const [reasonIfEmpty, setReasonIfEmpty] = useState<string | undefined>(undefined);
+  const [errorDetails, setErrorDetails] = useState<string | undefined>(undefined);
+  const [recentlyAddedCardIds, setRecentlyAddedCardIds] = useState<Set<string>>(new Set());
+  const sampleInitRef = useRef(false);
+
+  // Hover state for floating Scryfall card preview
+  const [hoverState, setHoverState] = useState<HoverPreviewState>({
+    card: null,
+    cardName: '',
+    x: 0,
+    y: 0,
+    visible: false
+  });
+
+  const handleCardHover = (
+    card: ScryfallCard | undefined,
+    cardName: string,
+    event: React.MouseEvent
+  ) => {
+    setHoverState({
+      card: card || null,
+      cardName: cardName || card?.name || '',
+      x: event.clientX,
+      y: event.clientY,
+      visible: true
+    });
+  };
+
+  const handleCardLeave = () => {
+    setHoverState((prev) => ({ ...prev, visible: false }));
+  };
+
+  useEffect(() => {
+    localStorage.setItem('mtg_commander_deck', JSON.stringify(deck));
+  }, [deck]);
+
+  // Mainboard vs Sideboard counts
+  const mainboardCards = deck.cards.filter((c) => !c.isSideboard);
+  const sideboardCards = deck.cards.filter((c) => c.isSideboard);
+  const totalMainboardCards = mainboardCards.reduce((acc, c) => acc + c.quantity, 0);
+  const totalSideboardCards = sideboardCards.reduce((acc, c) => acc + c.quantity, 0);
+  const isDeckComplete = totalMainboardCards >= 100;
+  const isDeckOverLimit = totalMainboardCards > 100;
+  const excessCards = totalMainboardCards - 100;
+
+  // Calculate real-time mainboard deck cost from Scryfall prices
+  const currentTotalDeckPrice = mainboardCards.reduce((acc, c) => {
+    const p = parseFloat(c.scryfallData?.prices?.usd || '0');
+    return acc + (isNaN(p) ? 0 : p * c.quantity);
+  }, 0);
+
+  // Set default sample deck if empty on first visit (StrictMode-safe with ref, zero AbortController)
+  useEffect(() => {
+    if (sampleInitRef.current) return;
+    sampleInitRef.current = true;
+
+    if (!deck.commander && deck.cards.length === 0) {
+      const sampleCardsData = [
+        { name: 'Krenko, Mob Boss', isCmdr: true, isSide: false },
+        { name: 'Sol Ring', isCmdr: false, isSide: false },
+        { name: 'Arcane Signet', isCmdr: false, isSide: false },
+        { name: 'Goblin Chieftain', isCmdr: false, isSide: false },
+        { name: 'Goblin Warchief', isCmdr: false, isSide: false },
+        { name: 'Skirk Prospector', isCmdr: false, isSide: false },
+        { name: 'Pashalik Mons', isCmdr: false, isSide: false },
+        { name: 'Impact Tremors', isCmdr: false, isSide: false },
+        { name: 'Chaos Warp', isCmdr: false, isSide: true }
+      ];
+
+      fetchCardsBatch(sampleCardsData.map((s) => s.name))
+        .then((fetched) => {
+          const builtCards: DeckCard[] = sampleCardsData.map((item, idx) => {
+            const scry = fetched[idx];
+            return {
+              id: scry ? scry.id : `sample-${item.name.toLowerCase().replace(/\s+/g, '-')}`,
+              name: scry ? scry.name : item.name,
+              quantity: 1,
+              scryfallData: scry || undefined,
+              isCommander: item.isCmdr,
+              isSideboard: item.isSide,
+              category: item.isSide ? ('Sideboard' as const) : parseCategoryFromType(scry?.type_line)
+            };
+          });
+          const cmdrCard = builtCards.find((c) => c.isCommander)?.scryfallData || null;
+          setDeck((prev) => ({
+            ...prev,
+            commander: cmdrCard,
+            name: 'Krenko Goblin Swarm (Budget)',
+            objective: 'Generar hordas de trasgos, sacrificar para daño directo y bajo presupuesto.',
+            cards: builtCards
+          }));
+        })
+        .catch((err) => {
+          console.error('[Fallo en Scryfall] cargando mazo inicial:', err);
+        });
+    } else if (deck.cards.some((c) => !c.scryfallData)) {
+      const missingNames = deck.cards.filter((c) => !c.scryfallData).map((c) => c.name);
+      fetchCardsBatch(missingNames)
+        .then((fetched) => {
+          let fetchIdx = 0;
+          const enriched = deck.cards.map((card) => {
+            if (!card.scryfallData) {
+              const scry = fetched[fetchIdx++];
+              return {
+                ...card,
+                scryfallData: scry || undefined,
+                category: card.isSideboard
+                  ? ('Sideboard' as const)
+                  : parseCategoryFromType(scry?.type_line)
+              };
+            }
+            return card;
+          });
+          setDeck((prev) => ({ ...prev, cards: enriched }));
+        })
+        .catch((err) => {
+          console.error('[Fallo en Scryfall] enriqueciendo mazo guardado:', err);
+        });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleImportSuccess = (
+    newCommander: ScryfallCard | null,
+    newCards: DeckCard[],
+    objective?: string
+  ) => {
+    setDeck((prev) => ({
+      ...prev,
+      commander: newCommander || prev.commander,
+      name: newCommander ? `${newCommander.name} EDH` : prev.name,
+      cards: newCards,
+      objective: objective || prev.objective
+    }));
+    setLatestRecommendations([]);
+    setEdhrecData(undefined);
+    setHasAnalyzed(false);
+    setReasonIfEmpty(undefined);
+    setErrorDetails(undefined);
+  };
+
+  const handleAddCard = (newCard: DeckCard) => {
+    setDeck((prev) => {
+      const existing = prev.cards.find(
+        (c) =>
+          c.name.toLowerCase() === newCard.name.toLowerCase() &&
+          c.isSideboard === newCard.isSideboard
+      );
+      if (existing) {
+        return {
+          ...prev,
+          cards: prev.cards.map((c) =>
+            c.id === existing.id ? { ...c, quantity: c.quantity + 1 } : c
+          )
+        };
+      }
+      return {
+        ...prev,
+        cards: [...prev.cards, newCard]
+      };
+    });
+
+    setRecentlyAddedCardIds((prev) => new Set(prev).add(newCard.id));
+    setTimeout(() => {
+      setRecentlyAddedCardIds((prev) => {
+        const next = new Set(prev);
+        next.delete(newCard.id);
+        return next;
+      });
+    }, 6000);
+  };
+
+  const handleRemoveCard = (cardId: string) => {
+    setDeck((prev) => ({
+      ...prev,
+      cards: prev.cards.filter((c) => c.id !== cardId)
+    }));
+  };
+
+  const handleUpdateQuantity = (cardId: string, delta: number) => {
+    setDeck((prev) => ({
+      ...prev,
+      cards: prev.cards
+        .map((c) => {
+          if (c.id === cardId) {
+            const newQty = c.quantity + delta;
+            return newQty > 0 ? { ...c, quantity: newQty } : null;
+          }
+          return c;
+        })
+        .filter(Boolean) as DeckCard[]
+    }));
+  };
+
+  const handleToggleSideboard = (cardId: string) => {
+    setDeck((prev) => ({
+      ...prev,
+      cards: prev.cards.map((c) => {
+        if (c.id === cardId) {
+          const newIsSideboard = !c.isSideboard;
+          return {
+            ...c,
+            isSideboard: newIsSideboard,
+            category: newIsSideboard
+              ? 'Sideboard'
+              : parseCategoryFromType(c.scryfallData?.type_line)
+          };
+        }
+        return c;
+      })
+    }));
+
+    setRecentlyAddedCardIds((prev) => new Set(prev).add(cardId));
+    setTimeout(() => {
+      setRecentlyAddedCardIds((prev) => {
+        const next = new Set(prev);
+        next.delete(cardId);
+        return next;
+      });
+    }, 4000);
+  };
+
+  const handleApplyRecommendation = (rec: CardRecommendation) => {
+    let updatedCards = [...deck.cards];
+    if (rec.replacesCardName) {
+      updatedCards = updatedCards.filter(
+        (c) => c.name.toLowerCase() !== rec.replacesCardName!.toLowerCase()
+      );
+    }
+
+    const scry = rec.scryfallData;
+    let cardIdentifier = rec.scryfallData?.id || `rec-${Date.now()}`;
+
+    const sideboardMatch = updatedCards.find(
+      (c) => c.isSideboard && c.name.toLowerCase() === rec.cardName.toLowerCase()
+    );
+    if (sideboardMatch) {
+      cardIdentifier = sideboardMatch.id;
+      updatedCards = updatedCards.map((c) =>
+        c.id === sideboardMatch.id
+          ? {
+              ...c,
+              isSideboard: false,
+              category: parseCategoryFromType(c.scryfallData?.type_line)
+            }
+          : c
+      );
+    } else {
+      const exists = updatedCards.find(
+        (c) => !c.isSideboard && c.name.toLowerCase() === rec.cardName.toLowerCase()
+      );
+      if (!exists) {
+        updatedCards.push({
+          id: cardIdentifier,
+          name: scry ? scry.name : rec.cardName,
+          quantity: 1,
+          scryfallData: scry,
+          isSideboard: false,
+          category: parseCategoryFromType(scry?.type_line)
+        });
+      }
+    }
+
+    setDeck((prev) => ({
+      ...prev,
+      cards: updatedCards
+    }));
+
+    setRecentlyAddedCardIds((prev) => new Set(prev).add(cardIdentifier));
+    setTimeout(() => {
+      setRecentlyAddedCardIds((prev) => {
+        const next = new Set(prev);
+        next.delete(cardIdentifier);
+        return next;
+      });
+    }, 6000);
+
+    setLatestRecommendations((prev) => prev.filter((r) => r.cardName !== rec.cardName));
+  };
+
+  // Trigger recommendation generation or rethink from the RecommendationsTab
+  const handleForceRethink = async (overrideDeckState?: DeckState, themeSlug?: string) => {
+    if (isRethinking) return;
+    setIsRethinking(true);
+    const activeDeck = overrideDeckState || deck;
+
+    try {
+      const existingNames = latestRecommendations.map((r) => r.cardName);
+      const isRethinkRequest = hasAnalyzed && !themeSlug;
+      const res = await askCommanderAgent({
+        deckState: activeDeck,
+        userPrompt: themeSlug
+          ? `Analiza mi mazo enfocándote en la temática EDHREC "${themeSlug}" y recomienda las mejores cartas dentro del presupuesto.`
+          : isRethinkRequest
+            ? 'Re-recomienda cartas diferentes con nuevas sinergias económicas.'
+            : 'Analiza mi mazo actual usando EDHREC y recomienda las mejores cartas sinérgicas dentro del presupuesto.',
+        conversationHistory: [],
+        forceRethink: isRethinkRequest,
+        excludedCardNames: isRethinkRequest ? existingNames : undefined,
+        themeSlug
+      });
+      setLatestRecommendations(res.recommendations);
+      setReasonIfEmpty(res.reasonIfEmpty);
+      setErrorDetails(res.error);
+      if (res.edhrecData) {
+        setEdhrecData(res.edhrecData);
+      }
+      setHasAnalyzed(true);
+      if (res.detectedObjective) {
+        setDeck((prev) => ({ ...prev, objective: res.detectedObjective }));
+      }
+    } catch (err: any) {
+      const errStatus = err?.status ?? err?.statusCode ?? err?.code ?? 'N/A';
+      const errMessage = err?.message || String(err);
+      const errStack = err?.stack || '(sin error.stack)';
+      const fullErr = `[Fallo en Agente] ${err?.name || 'Error'} (status: ${errStatus}): ${errMessage}\nStack:\n${errStack}`;
+      console.error('Error en handleForceRethink:', fullErr, err);
+      setReasonIfEmpty(fullErr);
+      setErrorDetails(fullErr);
+      setHasAnalyzed(true);
+    } finally {
+      setIsRethinking(false);
+    }
+  };
+
+  // Re-evaluate budget compliance immediately on slider change and debounce fresh AI call only if already analyzed
+  const budgetDebounceRef = useRef<number | null>(null);
+  const handleBudgetChange = (updated: BudgetConstraint) => {
+    const updatedDeck: DeckState = {
+      ...deck,
+      budgetConstraint: updated
+    };
+    setDeck(updatedDeck);
+
+    const cardsNeeded = Math.max(1, 100 - totalMainboardCards);
+    const remainingTotal = Math.max(0, updated.maxTotalDeckUsd - currentTotalDeckPrice);
+    const effectiveCeiling =
+      updated.mode === 'per_card'
+        ? updated.maxPerCardUsd
+        : isDeckComplete
+          ? Math.max(0.5, Number((updated.maxTotalDeckUsd / 100).toFixed(2)))
+          : Math.max(0.25, Number((remainingTotal / cardsNeeded).toFixed(2)));
+
+    if (latestRecommendations.length > 0) {
+      setLatestRecommendations((prev) => {
+        const reevaluated = prev.map((rec) => {
+          const usd = rec.scryfallData?.prices?.usd
+            ? parseFloat(rec.scryfallData.prices.usd)
+            : null;
+          const compliant = usd !== null ? usd <= effectiveCeiling * 1.05 : true;
+          return { ...rec, budgetCompliant: compliant };
+        });
+        return updated.strictBudgetEnforcement
+          ? reevaluated.filter((r) => r.budgetCompliant !== false)
+          : reevaluated;
+      });
+    }
+
+    if (hasAnalyzed) {
+      if (budgetDebounceRef.current) {
+        window.clearTimeout(budgetDebounceRef.current);
+      }
+      budgetDebounceRef.current = window.setTimeout(() => {
+        handleForceRethink(updatedDeck);
+      }, 1500);
+    }
+  };
+
+  const handleApplyBalancedLands = (balancedDeckCards: DeckCard[]) => {
+    setDeck((prev) => ({
+      ...prev,
+      cards: balancedDeckCards
+    }));
+  };
+
+  const handleChangeViewMode = (mode: DeckViewMode) => {
+    setDeck((prev) => ({
+      ...prev,
+      viewMode: mode
+    }));
+  };
+
+  const renderColorIdentityBadges = (colors?: ManaColor[]) => {
+    if (!colors || colors.length === 0) {
+      return (
+        <span className="text-xs bg-slate-800 text-slate-300 px-2 py-0.5 rounded border border-slate-700">
+          Incoloro
+        </span>
+      );
+    }
+
+    const COLOR_MAP: Record<ManaColor, { bg: string; text: string; name: string }> = {
+      W: { bg: 'bg-[#f8f6d8] text-slate-900', text: 'text-amber-100', name: 'Blanco' },
+      U: { bg: 'bg-[#0e68ab] text-white', text: 'text-blue-300', name: 'Azul' },
+      B: { bg: 'bg-[#211e1f] text-slate-200 border border-slate-700', text: 'text-slate-400', name: 'Negro' },
+      R: { bg: 'bg-[#d3202a] text-white', text: 'text-red-300', name: 'Rojo' },
+      G: { bg: 'bg-[#00733e] text-white', text: 'text-emerald-300', name: 'Verde' },
+      C: { bg: 'bg-slate-700 text-slate-200', text: 'text-slate-300', name: 'Incoloro' }
+    };
+
+    return (
+      <div className="flex items-center gap-1">
+        {colors.map((col) => (
+          <span
+            key={col}
+            className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shadow ${
+              COLOR_MAP[col]?.bg || 'bg-slate-700'
+            }`}
+            title={COLOR_MAP[col]?.name}
+          >
+            {col}
+          </span>
+        ))}
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#0b0d14] text-slate-100 relative">
+      {/* Floating Card Image Tooltip on Hover */}
+      <CardHoverPreview hoverState={hoverState} />
+
+      {/* Top Navbar */}
+      <header className="border-b border-mtg-border bg-[#10131d] sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 via-amber-600 to-amber-700 flex items-center justify-center shadow-lg shadow-amber-900/40">
+              <Crown className="w-6 h-6 text-slate-950" />
+            </div>
+            <div>
+              <h1 className="font-extrabold text-base sm:text-lg text-slate-100 flex items-center gap-2">
+                Commander Architect
+              </h1>
+              <p className="text-[11px] text-amber-200/80 font-medium">
+                Armador inteligente de mazos Commander: máxima sinergia al mejor precio.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setIsAutoBalanceModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-bold transition"
+            >
+              <Compass className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">Auto-Equilibrar Tierras</span>
+              <span className="sm:hidden">Tierras</span>
+            </button>
+
+            <button
+              onClick={() => setIsExportModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 rounded-lg text-xs font-bold transition shadow-md shadow-amber-900/20"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Exportar</span>
+            </button>
+
+            <button
+              onClick={() => setIsImportModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Importar Mazo</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="max-w-7xl mx-auto px-4 py-6 flex-1 w-full flex flex-col lg:flex-row gap-6">
+        {/* Left Column: Deck Info, Commander Banner, Budget Slider, Navigation, Tabs */}
+        <div className="flex-1 space-y-5 min-w-0">
+          {/* Commander Card Banner */}
+          <div className="bg-gradient-to-r from-[#171a28] via-[#141724] to-[#12141f] border border-mtg-border rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col sm:flex-row items-center sm:items-start gap-4">
+            {deck.commander ? (
+              <img
+                src={getCardImageUrl(deck.commander)}
+                alt={deck.commander.name}
+                onClick={() => setPreviewCard(deck.commander)}
+                onMouseEnter={(e) => handleCardHover(deck.commander!, deck.commander!.name, e)}
+                onMouseMove={(e) => handleCardHover(deck.commander!, deck.commander!.name, e)}
+                onMouseLeave={handleCardLeave}
+                className="w-24 h-34 object-cover rounded-xl shadow-lg border border-amber-500/40 cursor-pointer hover:scale-105 transition flex-shrink-0"
+              />
+            ) : (
+              <div
+                onClick={() => setIsImportModalOpen(true)}
+                className="w-24 h-34 rounded-xl border-2 border-dashed border-slate-700 hover:border-amber-400 flex flex-col items-center justify-center text-slate-500 hover:text-amber-300 cursor-pointer transition flex-shrink-0 bg-slate-900/40"
+              >
+                <Plus className="w-6 h-6 mb-1" />
+                <span className="text-[10px] font-semibold text-center px-2">
+                  Definir Comandante
+                </span>
+              </div>
+            )}
+
+            <div className="flex-1 text-center sm:text-left space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2
+                    onClick={() => deck.commander && setPreviewCard(deck.commander)}
+                    className="text-lg font-bold text-slate-100 flex items-center justify-center sm:justify-start gap-2 cursor-pointer hover:text-amber-300"
+                  >
+                    {deck.commander ? deck.commander.name : 'Sin Comandante Seleccionado'}
+                    {deck.commander && (
+                      <span className="text-xs text-amber-400 font-mono bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                        {deck.commander.mana_cost}
+                      </span>
+                    )}
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    {deck.commander?.type_line ||
+                      'Selecciona un comandante para filtrar por su Identidad de Color.'}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-center sm:justify-end gap-2">
+                  <span className="text-xs text-slate-400">Identidad:</span>
+                  {renderColorIdentityBadges(deck.commander?.color_identity)}
+                </div>
+              </div>
+
+              {/* Deck Stats & Full Goal / Strategy description */}
+              <div className="pt-2 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-slate-400">Principal:</span>
+                  <span
+                    className={`font-bold px-2 py-0.5 rounded ${
+                      isDeckOverLimit
+                        ? 'bg-rose-950 text-rose-300 border border-rose-800'
+                        : isDeckComplete
+                          ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                          : 'bg-amber-950 text-amber-300 border border-amber-800'
+                    }`}
+                  >
+                    {totalMainboardCards} / 100{' '}
+                    {isDeckOverLimit
+                      ? `(Exceso: eliminar ${excessCards === 1 ? '1 carta' : `${excessCards} cartas`})`
+                      : isDeckComplete
+                        ? '(Completo)'
+                        : `(Faltan ${100 - totalMainboardCards})`}
+                  </span>
+
+                  {totalSideboardCards > 0 && (
+                    <span className="bg-purple-950/80 text-purple-300 border border-purple-800 px-2 py-0.5 rounded font-mono">
+                      {totalSideboardCards} Sideboard
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-start sm:items-center gap-1.5 text-slate-300 flex-1 sm:justify-end">
+                  <span className="text-slate-400 flex-shrink-0">Estrategia:</span>
+                  <span className="font-medium text-amber-300/90 whitespace-normal leading-relaxed">
+                    {deck.objective || 'Sin objetivo fijado'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Budget Control Slider Panel */}
+          <BudgetControlPanel
+            constraint={deck.budgetConstraint}
+            onChange={handleBudgetChange}
+            currentTotalDeckPrice={currentTotalDeckPrice}
+          />
+
+          {/* Navigation Tabs */}
+          <div className="flex border-b border-mtg-border text-xs font-semibold gap-2">
+            <button
+              onClick={() => setActiveTab('deck')}
+              className={`flex items-center gap-1.5 pb-2.5 px-3 border-b-2 transition ${
+                activeTab === 'deck'
+                  ? 'border-amber-500 text-amber-400'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              <span>Lista de Cartas ({totalMainboardCards})</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('recommendations')}
+              className={`flex items-center gap-1.5 pb-2.5 px-3 border-b-2 transition ${
+                activeTab === 'recommendations'
+                  ? 'border-amber-500 text-amber-400'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Recomendaciones del Agente ({latestRecommendations.length})</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('analytics')}
+              className={`flex items-center gap-1.5 pb-2.5 px-3 border-b-2 transition ${
+                activeTab === 'analytics'
+                  ? 'border-amber-500 text-amber-400'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BarChart2 className="w-4 h-4" />
+              <span>Analíticas, Curva (0-7+) y Pips</span>
+            </button>
+          </div>
+
+          {/* Tab Views */}
+          <div className="min-h-[480px]">
+            {activeTab === 'deck' && (
+              <DeckListView
+                cards={deck.cards}
+                commander={deck.commander}
+                onSelectCardPreview={setPreviewCard}
+                onRemoveCard={handleRemoveCard}
+                onUpdateQuantity={handleUpdateQuantity}
+                onAddCard={handleAddCard}
+                onToggleSideboard={handleToggleSideboard}
+                onCardHover={handleCardHover}
+                onCardLeave={handleCardLeave}
+                onOpenExport={() => setIsExportModalOpen(true)}
+                onOpenAutoBalanceLands={() => setIsAutoBalanceModalOpen(true)}
+                budgetConstraint={deck.budgetConstraint}
+                viewMode={deck.viewMode || 'text'}
+                onChangeViewMode={handleChangeViewMode}
+                recentlyAddedCardIds={recentlyAddedCardIds}
+              />
+            )}
+
+            {activeTab === 'recommendations' && (
+              <RecommendationsTab
+                recommendations={latestRecommendations}
+                isDeckComplete={isDeckComplete}
+                totalCards={totalMainboardCards}
+                budgetConstraint={deck.budgetConstraint}
+                onApplyRecommendation={handleApplyRecommendation}
+                onPreviewCard={setPreviewCard}
+                onCardHover={handleCardHover}
+                onCardLeave={handleCardLeave}
+                onForceRethink={(themeSlug) => handleForceRethink(undefined, themeSlug)}
+                isRethinking={isRethinking}
+                hasAnalyzed={hasAnalyzed}
+                reasonIfEmpty={reasonIfEmpty}
+                errorDetails={errorDetails}
+                edhrecData={edhrecData}
+              />
+            )}
+
+            {activeTab === 'analytics' && (
+              <DeckAnalyticsPanel
+                cards={deck.cards}
+                commander={deck.commander}
+                onPreviewCard={setPreviewCard}
+                onCardHover={handleCardHover}
+                onCardLeave={handleCardLeave}
+                onOpenAutoBalanceLands={() => setIsAutoBalanceModalOpen(true)}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Interactive AI Agent Chat Drawer */}
+        <div className="w-full lg:w-[420px] flex-shrink-0 h-[680px] sticky top-20">
+          <AgentChatDrawer
+            deckState={deck}
+            onSelectCardPreview={setPreviewCard}
+            onCardHover={handleCardHover}
+            onCardLeave={handleCardLeave}
+            onApplyRecommendation={handleApplyRecommendation}
+            onRecommendationsReceived={(recs, emptyReason, edhrec, errStr) => {
+              setLatestRecommendations(recs);
+              setReasonIfEmpty(emptyReason);
+              setErrorDetails(errStr);
+              if (edhrec) {
+                setEdhrecData(edhrec);
+              }
+              setHasAnalyzed(true);
+            }}
+            onSetObjective={(obj) => setDeck((prev) => ({ ...prev, objective: obj }))}
+          />
+        </div>
+      </main>
+
+      {/* Modals */}
+      <DeckImportModal
+        isOpen={isImportModalOpen}
+        onClose={() => setIsImportModalOpen(false)}
+        onImportSuccess={handleImportSuccess}
+        onCardHover={handleCardHover}
+        onCardLeave={handleCardLeave}
+      />
+
+      <DeckExportModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        cards={deck.cards}
+        commander={deck.commander}
+        deckName={deck.name}
+      />
+
+      <AutoBalanceLandsModal
+        isOpen={isAutoBalanceModalOpen}
+        onClose={() => setIsAutoBalanceModalOpen(false)}
+        cards={deck.cards}
+        commander={deck.commander}
+        onApplyNewLands={handleApplyBalancedLands}
+        onPreviewCard={setPreviewCard}
+        onCardHover={handleCardHover}
+        onCardLeave={handleCardLeave}
+      />
+
+      <CardModal card={previewCard} onClose={() => setPreviewCard(null)} />
+    </div>
+  );
+}
