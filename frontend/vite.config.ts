@@ -11,7 +11,8 @@ export default defineConfig(() => {
     server: {
       proxy: {
         '/api-proxy': 'http://localhost:5000',
-        '/api-quota': 'http://localhost:5000'
+        '/api-quota': 'http://localhost:5000',
+        '/api-auth': 'http://localhost:5000'
       }
     },
     build: {

@@ -76,12 +76,24 @@
       };
 
       try {
+        let inviteCode = '';
+        try {
+          inviteCode = localStorage.getItem('mtg_invite_code') || '';
+        } catch {
+          // Ignore storage errors
+        }
+
+        const proxyHeaders = {
+          'Content-Type': 'application/json',
+          'X-App-Proxy': proxyHeaderValue
+        };
+        if (inviteCode) {
+          proxyHeaders['X-Invite-Code'] = inviteCode;
+        }
+
         const proxyFetchOptions = {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-App-Proxy': proxyHeaderValue
-          },
+          headers: proxyHeaders,
           body: JSON.stringify(requestDetails)
         };
 

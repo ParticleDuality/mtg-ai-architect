@@ -40,9 +40,17 @@ export function updateQuotaStatus(partial: Partial<QuotaStatus>): void {
 
 export async function refreshQuotaStatus(): Promise<QuotaStatus> {
   try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    try {
+      const inviteCode = localStorage.getItem('mtg_invite_code');
+      if (inviteCode) headers['X-Invite-Code'] = inviteCode;
+    } catch {
+      // Ignore storage errors
+    }
+
     const res = await fetch('/api-quota', {
       method: 'GET',
-      headers: { Accept: 'application/json' }
+      headers
     });
     if (res.ok) {
       const data = await res.json();

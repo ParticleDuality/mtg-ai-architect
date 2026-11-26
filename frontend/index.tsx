@@ -3,6 +3,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { CurrencyProvider } from './contexts/CurrencyContext';
+import { InviteAccessGate } from './components/InviteAccessGate';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
@@ -12,8 +13,10 @@ if (!rootElement) {
 const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
-    <CurrencyProvider>
-      <App />
-    </CurrencyProvider>
+    <InviteAccessGate>
+      <CurrencyProvider>
+        <App />
+      </CurrencyProvider>
+    </InviteAccessGate>
   </React.StrictMode>
 );
