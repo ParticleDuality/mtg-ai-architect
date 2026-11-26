@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   DeckState,
   CardRecommendation,
@@ -8,11 +8,80 @@ import {
   EdhrecCardEntry
 } from '../types';
 import {
-  fetchCardsBatch,
+  fetchCardsCollection,
   searchCardsByCriteria,
   isColorIdentityLegal
 } from './scryfallService';
 import { fetchCommanderEdhrecData } from './edhrecService';
+import {
+  AgentUsageMetadata,
+  isAgentDebugEnabled,
+  recordAgentDebugLog
+} from './agentDebugLogger';
+
+const GEMINI_MODEL = 'gemini-3-flash-preview';
+const AGENT_CACHE_TTL_MS = 8 * 60 * 1000;
+const AGENT_CACHE_MAX_ENTRIES = 30;
+const MAX_CANDIDATES_IN_PROMPT = 10;
+const MAX_ORACLE_CHARS = 100;
+const MAX_HISTORY_TURNS = 3;
+const MAX_HISTORY_TURN_CHARS = 220;
+
+export interface CommanderAgentResult {
+  agentResponseText: string;
+  recommendations: CardRecommendation[];
+  suggestedPromptOptions: string[];
+  reasonIfEmpty?: string;
+  detectedObjective?: string;
+  edhrecData?: EdhrecCommanderData;
+  error?: string;
+}
+
+interface CachedAgentEntry {
+  expiresAt: number;
+  result: CommanderAgentResult;
+}
+
+const agentResponseCache = new Map<string, CachedAgentEntry>();
+const inFlightAgentRequests = new Map<string, Promise<CommanderAgentResult>>();
+
+function buildAgentCacheKey(params: {
+  deckState: DeckState;
+  userPrompt: string;
+  themeSlug?: string;
+}): string {
+  const cmdr = params.deckState.commander?.name?.toLowerCase() || 'none';
+  const cardsSig = params.deckState.cards
+    .map((c) => `${c.isSideboard ? 'S' : 'M'}:${c.quantity}x${c.name.toLowerCase()}`)
+    .sort()
+    .join('|');
+  const b = params.deckState.budgetConstraint;
+  const budgetSig = `${b.mode}:${b.maxPerCardUsd}:${b.maxTotalDeckUsd}:${b.strictBudgetEnforcement}`;
+  const objective = (params.deckState.objective || '').trim().toLowerCase();
+  const prompt = params.userPrompt.trim().toLowerCase();
+  return `${cmdr}::${budgetSig}::${objective}::${params.themeSlug || ''}::${prompt}::${cardsSig}`;
+}
+
+function getCachedAgentResult(key: string): CommanderAgentResult | null {
+  const entry = agentResponseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    agentResponseCache.delete(key);
+    return null;
+  }
+  return entry.result;
+}
+
+function setCachedAgentResult(key: string, result: CommanderAgentResult): void {
+  if (agentResponseCache.size >= AGENT_CACHE_MAX_ENTRIES) {
+    const oldestKey = agentResponseCache.keys().next().value;
+    if (oldestKey) agentResponseCache.delete(oldestKey);
+  }
+  agentResponseCache.set(key, {
+    expiresAt: Date.now() + AGENT_CACHE_TTL_MS,
+    result
+  });
+}
 
 /**
  * Safely resolves the API key from process.env.GEMINI_API_KEY or process.env.API_KEY.
@@ -119,13 +188,14 @@ function mapEdhrecHeaderToRole(
   return 'Sinergia Principal';
 }
 
-function compactOracle(card?: ScryfallCard): string {
+function compactOracle(card?: ScryfallCard, maxChars: number = MAX_ORACLE_CHARS): string {
   if (!card) return 'Sin texto de reglas';
   const raw =
     card.oracle_text ||
     card.card_faces?.map((f) => f.oracle_text).filter(Boolean).join(' // ') ||
     'Sin texto de reglas';
-  return raw.replace(/\s+/g, ' ').trim().slice(0, 180);
+  const normalized = raw.replace(/\s+/g, ' ').trim();
+  return normalized.length > maxChars ? `${normalized.slice(0, maxChars - 1)}…` : normalized;
 }
 
 interface ParsedMarkdownOutput {
@@ -260,10 +330,11 @@ function parseMarkdownRecommendations(
 /**
  * Direct REST fallback using window.fetch without AbortSignal when SDK throws AbortError.
  */
-async function callGeminiRestFallback(apiKey: string, prompt: string): Promise<string> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-    apiKey
-  )}`;
+async function callGeminiRestFallback(
+  _apiKey: string,
+  prompt: string
+): Promise<{ text: string; usageMetadata?: AgentUsageMetadata }> {
+  const endpoint = `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${GEMINI_MODEL}:generateContent`;
 
   const res = await window.fetch(endpoint, {
     method: 'POST',
@@ -277,7 +348,14 @@ async function callGeminiRestFallback(apiKey: string, prompt: string): Promise<s
           role: 'user',
           parts: [{ text: prompt }]
         }
-      ]
+      ],
+      generationConfig: {
+        maxOutputTokens: 2048,
+        temperature: 0.4,
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW
+        }
+      }
     })
   });
 
@@ -305,7 +383,10 @@ async function callGeminiRestFallback(apiKey: string, prompt: string): Promise<s
     throw new Error('La respuesta REST de Gemini llegó vacía.');
   }
 
-  return text;
+  return {
+    text,
+    usageMetadata: data?.usageMetadata
+  };
 }
 
 export async function askCommanderAgent(params: {
@@ -315,15 +396,119 @@ export async function askCommanderAgent(params: {
   forceRethink?: boolean;
   excludedCardNames?: string[];
   themeSlug?: string;
-}): Promise<{
-  agentResponseText: string;
-  recommendations: CardRecommendation[];
-  suggestedPromptOptions: string[];
-  reasonIfEmpty?: string;
-  detectedObjective?: string;
-  edhrecData?: EdhrecCommanderData;
-  error?: string;
-}> {
+  source?: 'chat' | 'recommendations';
+}): Promise<CommanderAgentResult> {
+  const source = params.source || 'chat';
+  const startedAt = performance.now();
+  const commanderDisplay = params.deckState.commander?.name || 'Comandante aún no definido';
+  const canUseCache =
+    !params.forceRethink && (!params.excludedCardNames || params.excludedCardNames.length === 0);
+  const cacheKey = buildAgentCacheKey({
+    deckState: params.deckState,
+    userPrompt: params.userPrompt,
+    themeSlug: params.themeSlug
+  });
+
+  if (canUseCache) {
+    const cached = getCachedAgentResult(cacheKey);
+    if (cached) {
+      if (isAgentDebugEnabled()) {
+        recordAgentDebugLog({
+          id: `dbg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toLocaleTimeString(),
+          source,
+          model: GEMINI_MODEL,
+          userPrompt: params.userPrompt,
+          commander: commanderDisplay,
+          forceRethink: false,
+          cacheHit: true,
+          deduped: false,
+          status: 'ok',
+          durationMs: Math.round(performance.now() - startedAt),
+          timings: { edhrecMs: 0, scryfallMs: 0, geminiMs: 0, enrichMs: 0 },
+          edhrec: {
+            ok: Boolean(cached.edhrecData?.ok),
+            url: cached.edhrecData?.url,
+            candidatesCount: cached.edhrecData?.categorizedCards?.length || 0,
+            error: cached.edhrecData?.errorMessage
+          },
+          scryfall: { poolCount: 0, verifiedEdhrecCount: 0, errors: [] },
+          prompt: { charLength: 0, approxTokens: 0, text: '' },
+          parsing: {
+            parsedCount: cached.recommendations.length,
+            finalCount: cached.recommendations.length,
+            filteredOut: []
+          }
+        });
+      }
+      return cached;
+    }
+
+    const existingInFlight = inFlightAgentRequests.get(cacheKey);
+    if (existingInFlight) {
+      const result = await existingInFlight;
+      if (isAgentDebugEnabled()) {
+        recordAgentDebugLog({
+          id: `dbg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toLocaleTimeString(),
+          source,
+          model: GEMINI_MODEL,
+          userPrompt: params.userPrompt,
+          commander: commanderDisplay,
+          forceRethink: false,
+          cacheHit: true,
+          deduped: true,
+          status: result.error ? 'fallback' : 'ok',
+          durationMs: Math.round(performance.now() - startedAt),
+          timings: { edhrecMs: 0, scryfallMs: 0, geminiMs: 0, enrichMs: 0 },
+          edhrec: {
+            ok: Boolean(result.edhrecData?.ok),
+            url: result.edhrecData?.url,
+            candidatesCount: result.edhrecData?.categorizedCards?.length || 0
+          },
+          scryfall: { poolCount: 0, verifiedEdhrecCount: 0, errors: [] },
+          prompt: { charLength: 0, approxTokens: 0, text: '' },
+          parsing: {
+            parsedCount: result.recommendations.length,
+            finalCount: result.recommendations.length,
+            filteredOut: []
+          }
+        });
+      }
+      return result;
+    }
+  }
+
+  const executionPromise = runCommanderAgentRequest(params, source, startedAt, canUseCache, cacheKey);
+
+  if (canUseCache) {
+    inFlightAgentRequests.set(cacheKey, executionPromise);
+  }
+
+  try {
+    return await executionPromise;
+  } finally {
+    if (canUseCache) {
+      inFlightAgentRequests.delete(cacheKey);
+    }
+  }
+}
+
+async function runCommanderAgentRequest(
+  params: {
+    deckState: DeckState;
+    userPrompt: string;
+    conversationHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
+    forceRethink?: boolean;
+    excludedCardNames?: string[];
+    themeSlug?: string;
+    source?: 'chat' | 'recommendations';
+  },
+  source: 'chat' | 'recommendations',
+  startedAt: number,
+  canUseCache: boolean,
+  cacheKey: string
+): Promise<CommanderAgentResult> {
   const commanderName = params.deckState.commander?.name || '';
   const commanderDisplay = commanderName || 'Comandante aún no definido';
   const commanderColors: ManaColor[] = params.deckState.commander?.color_identity || [];
@@ -356,10 +541,15 @@ export async function askCommanderAgent(params: {
   const excludedSet = new Set((params.excludedCardNames || []).map((n) => n.toLowerCase()));
 
   const scryfallErrors: string[] = [];
+  let edhrecMs = 0;
+  let scryfallMs = 0;
+  let geminiMs = 0;
+  let enrichMs = 0;
 
   // Step 1A: Query EDHREC (isolated try/catch)
   const useBudgetEdhrec = effectiveMaxPerCard <= 3.0;
   let edhrecData: EdhrecCommanderData | undefined = undefined;
+  const edhrecStart = performance.now();
   if (commanderName) {
     try {
       edhrecData = await fetchCommanderEdhrecData(commanderName, useBudgetEdhrec, params.themeSlug);
@@ -367,14 +557,16 @@ export async function askCommanderAgent(params: {
       console.warn('Error consultando EDHREC:', err);
     }
   }
+  edhrecMs = Math.round(performance.now() - edhrecStart);
 
   // Step 1B: Query Scryfall pre-search pool (isolated try/catch for [Fallo en Scryfall])
+  const scryfallStart = performance.now();
   let scryfallPoolRaw: ScryfallCard[] = [];
   try {
     scryfallPoolRaw = await searchCardsByCriteria({
       colors: commanderColors,
       budgetMaxUsd: effectiveMaxPerCard,
-      limit: 20
+      limit: 14
     });
   } catch (err) {
     const scryErr = formatTaggedError('[Fallo en Scryfall]', err);
@@ -405,8 +597,8 @@ export async function askCommanderAgent(params: {
     }
   }
 
-  // Step 1C: Enrich top 15 EDHREC candidates via Scryfall (isolated try/catch for [Fallo en Scryfall])
-  const topEdhrecToVerify = edhrecCandidateEntries.slice(0, 15);
+  // Step 1C: Enrich top EDHREC candidates via Scryfall (isolated try/catch for [Fallo en Scryfall])
+  const topEdhrecToVerify = edhrecCandidateEntries.slice(0, MAX_CANDIDATES_IN_PROMPT);
   const verifiedEdhrecCards: Array<{
     entry: EdhrecCardEntry;
     scryfall: ScryfallCard;
@@ -415,9 +607,13 @@ export async function askCommanderAgent(params: {
 
   if (topEdhrecToVerify.length > 0) {
     try {
-      const scryfallMatches = await fetchCardsBatch(topEdhrecToVerify.map((e) => e.name));
+      const scryfallMap = await fetchCardsCollection(topEdhrecToVerify.map((e) => e.name));
       for (let i = 0; i < topEdhrecToVerify.length; i++) {
-        const scry = scryfallMatches[i];
+        const entryNameLower = topEdhrecToVerify[i].name.toLowerCase();
+        const scry =
+          scryfallMap.get(`name:${entryNameLower}`) ||
+          scryfallMap.get(entryNameLower) ||
+          scryfallMap.get(entryNameLower.split('//')[0].trim());
         if (!scry) continue;
         if (!isColorIdentityLegal(scry.color_identity, commanderColors)) continue;
         const usd = scry.prices?.usd ? parseFloat(scry.prices.usd) : null;
@@ -440,6 +636,7 @@ export async function askCommanderAgent(params: {
       console.error(scryErr.formatted);
     }
   }
+  scryfallMs = Math.round(performance.now() - scryfallStart);
 
   const scryfallBudgetPool = scryfallPoolRaw.filter(
     (c) =>
@@ -447,120 +644,139 @@ export async function askCommanderAgent(params: {
       !excludedSet.has(c.name.toLowerCase())
   );
 
-  // Build compact Top 15 candidate text summary with % synergy and Oracle text
-  const top15Lines: string[] = [];
+  // Build compact Top 10 candidate text summary with % synergy and compact Oracle text
+  const topCandidateLines: string[] = [];
   const knownCandidateNames: string[] = [];
 
-  for (const v of verifiedEdhrecCards.slice(0, 15)) {
+  for (const v of verifiedEdhrecCards.slice(0, MAX_CANDIDATES_IN_PROMPT)) {
     knownCandidateNames.push(v.scryfall.name);
     const priceLabel = v.usd !== null ? `$${v.usd.toFixed(2)}` : 'N/D';
-    top15Lines.push(
-      `${top15Lines.length + 1}. ${v.scryfall.name} | Sinergia EDHREC: ${
+    topCandidateLines.push(
+      `${topCandidateLines.length + 1}. ${v.scryfall.name} | EDHREC ${
         v.entry.synergy >= 0 ? '+' : ''
-      }${v.entry.synergy}% | Precio: ${priceLabel} USD | Oráculo: ${compactOracle(v.scryfall)}`
+      }${v.entry.synergy}% | ${priceLabel} | ${compactOracle(v.scryfall)}`
     );
   }
 
-  if (top15Lines.length < 15) {
+  if (topCandidateLines.length < MAX_CANDIDATES_IN_PROMPT) {
     for (const sc of scryfallBudgetPool) {
-      if (top15Lines.length >= 15) break;
+      if (topCandidateLines.length >= MAX_CANDIDATES_IN_PROMPT) break;
       if (knownCandidateNames.some((n) => n.toLowerCase() === sc.name.toLowerCase())) continue;
       knownCandidateNames.push(sc.name);
       const priceLabel = sc.prices?.usd ? `$${sc.prices.usd}` : 'N/D';
-      top15Lines.push(
-        `${top15Lines.length + 1}. ${sc.name} | EDHREC Rank #${
+      topCandidateLines.push(
+        `${topCandidateLines.length + 1}. ${sc.name} | Rank #${
           sc.edhrec_rank || 'N/A'
-        } | Precio: ${priceLabel} USD | Oráculo: ${compactOracle(sc)}`
+        } | ${priceLabel} | ${compactOracle(sc)}`
       );
     }
   }
 
-  const top15CandidatesSummary =
-    top15Lines.length > 0
-      ? top15Lines.join('\n')
+  const topCandidatesSummary =
+    topCandidateLines.length > 0
+      ? topCandidateLines.join('\n')
       : '(Sin candidatas pre-cargadas; sugiere cartas económicas en identidad ' + colorIdentity + ')';
 
   const mainboardNamesList =
     mainboardCards.length > 0
-      ? mainboardCards.map((c) => `${c.quantity}x ${c.name}`).join(', ')
+      ? mainboardCards.map((c) => `${c.quantity > 1 ? `${c.quantity}x ` : ''}${c.name}`).join(', ')
       : '(Mazo vacío)';
 
   const sideboardNamesList =
     sideboardCards.length > 0
-      ? sideboardCards.map((c) => `${c.quantity}x ${c.name}`).join(', ')
+      ? sideboardCards.map((c) => `${c.quantity > 1 ? `${c.quantity}x ` : ''}${c.name}`).join(', ')
       : '(Sin sideboard)';
 
   const budgetDirective = isPerCardMode
-    ? `Tope máximo por carta: $${budgetConstraint.maxPerCardUsd.toFixed(2)} USD.`
-    : `Presupuesto total del mazo: $${budgetConstraint.maxTotalDeckUsd.toFixed(
+    ? `Tope por carta: $${budgetConstraint.maxPerCardUsd.toFixed(2)} USD.`
+    : `Presupuesto total: $${budgetConstraint.maxTotalDeckUsd.toFixed(2)} USD (Gastado: $${currentTotalSpend.toFixed(
         2
-      )} USD (Gastado: $${currentTotalSpend.toFixed(
+      )}, Restante: $${remainingTotalBudget.toFixed(2)} para ${cardsNeeded} cartas; prom ~$${effectiveMaxPerCard.toFixed(
         2
-      )} USD, Restante: $${remainingTotalBudget.toFixed(
-        2
-      )} USD para ${cardsNeeded} cartas; promedio máx ~$${effectiveMaxPerCard.toFixed(2)} USD/carta).`;
+      )}/carta).`;
 
   const recentConversationSnippet = params.conversationHistory
-    .slice(-4)
-    .map((h) => `${h.role === 'user' ? 'Jugador' : 'Urza'}: ${h.parts?.[0]?.text || ''}`)
+    .slice(-MAX_HISTORY_TURNS)
+    .map((h) => {
+      const raw = (h.parts?.[0]?.text || '').replace(/\s+/g, ' ').trim();
+      const clipped =
+        raw.length > MAX_HISTORY_TURN_CHARS ? `${raw.slice(0, MAX_HISTORY_TURN_CHARS - 1)}…` : raw;
+      return `${h.role === 'user' ? 'Jugador' : 'Urza'}: ${clipped}`;
+    })
     .join('\n');
 
   const excludedNote =
     params.excludedCardNames && params.excludedCardNames.length > 0
-      ? `NO repitas estas cartas ya sugeridas: ${params.excludedCardNames.join(', ')}.`
+      ? `NO repitas: ${params.excludedCardNames.join(', ')}.`
       : '';
 
-  // Single compact plain-text prompt asking Gemini for clean Markdown
-  const prompt = `Eres Urza, experto en Magic: The Gathering Commander (EDH). Responde en español en Markdown limpio y conversacional.
+  // Compact plain-text prompt asking Gemini for clean Markdown
+  const prompt = `Eres Urza, experto en MTG Commander (EDH). Responde en español en Markdown limpio y conciso.
 
-DATOS DEL MAZO:
-- Comandante: ${commanderDisplay} (Identidad: ${colorIdentity}) | Oráculo: ${compactOracle(
-    params.deckState.commander || undefined
-  )}
-- Estrategia actual: ${params.deckState.objective || 'Por definir'}
+MAZO:
+- Comandante: ${commanderDisplay} (${colorIdentity}) | ${compactOracle(params.deckState.commander || undefined, 140)}
+- Estrategia: ${params.deckState.objective || 'Por definir'}
 - Presupuesto: ${budgetDirective}
-- Cartas en el mazo actual (${totalMainboardCards}/100): ${mainboardNamesList}
-- Cartas en Sideboard (${totalSideboardCards}): ${sideboardNamesList}
+- Principal (${totalMainboardCards}/100): ${mainboardNamesList}
+- Sideboard (${totalSideboardCards}): ${sideboardNamesList}
 
-TOP 15 CANDIDATAS DE EDHREC / SCRYFALL (% sinergia y oráculo):
-${top15CandidatesSummary}
+CANDIDATAS EDHREC/SCRYFALL:
+${topCandidatesSummary}
 
-${recentConversationSnippet ? `CONTEXTO RECIENTE:\n${recentConversationSnippet}\n` : ''}PREGUNTA DEL USUARIO:
+${recentConversationSnippet ? `CONTEXTO RECIENTE:\n${recentConversationSnippet}\n` : ''}CONSULTA:
 ${
   params.forceRethink
-    ? 'Re-recomienda entre 4 y 6 cartas diferentes con nuevas sinergias económicas y explica qué cartas reemplazar del mazo actual.'
+    ? 'Re-recomienda 4-6 cartas diferentes con nuevas sinergias económicas y explica qué reemplazar.'
     : params.userPrompt
 }
 ${excludedNote}
 
-INSTRUCCIONES DE FORMATO (Markdown limpio):
-1. Da primero una breve explicación conversacional y personalizada de cómo se conecta tu estrategia con el comandante y las cartas actuales del mazo (y si falta definir mecánica, pregúntale al usuario qué mecánica desea explotar).
-2. Luego lista entre 4 y 6 cartas recomendadas (respetando la identidad ${colorIdentity}, sin duplicar cartas del mazo principal, usando nombres exactos en inglés de Scryfall) usando exactamente este formato por línea:
-- **Nombre Exacto en Inglés** | Rol: [Rampa | Robo de cartas | Remoción | Limpieza | Sinergia Principal | Tierra | Finisher] | Reemplaza a: [Nombre de carta del mazo a sacar o Ninguna] — Explicación clara de sinergia con el mazo actual.
-3. Si alguna carta del Sideboard encaja mejor en el mazo principal, inclúyela en esa lista.
-4. Al final añade 2 o 3 líneas con preguntas de seguimiento usando el formato:
+FORMATO:
+1. Explicación breve y directa conectando con el comandante y el mazo.
+2. Lista 4-6 cartas (identidad ${colorIdentity}, sin duplicar el mazo principal, nombre exacto en inglés de Scryfall) usando exactamente este formato por línea:
+- **Nombre Exacto en Inglés** | Rol: [Rampa | Robo de cartas | Remoción | Limpieza | Sinergia Principal | Tierra | Finisher] | Reemplaza a: [Carta del mazo o Ninguna] — Explicación breve de sinergia.
+3. Si alguna carta del Sideboard encaja mejor en el principal, inclúyela.
+4. Añade 2-3 líneas finales con formato:
 Sugerencia: [pregunta breve en español]`.trim();
 
   // Step 2: Call Gemini API (isolated try/catch for [Fallo en Gemini])
   let geminiMarkdownText: string | null = null;
   let geminiErrorFormatted: string | null = null;
+  let usageMetadata: AgentUsageMetadata | undefined = undefined;
 
+  const geminiStart = performance.now();
   try {
     const apiKey = resolveApiKey();
     const ai = new GoogleGenAI({ apiKey, vertexai: true });
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: GEMINI_MODEL,
         contents: {
           role: 'user',
           parts: [{ text: prompt }]
+        },
+        config: {
+          maxOutputTokens: 2048,
+          temperature: 0.4,
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.LOW
+          }
         }
       });
 
+      usageMetadata = response.usageMetadata
+        ? {
+            promptTokenCount: response.usageMetadata.promptTokenCount,
+            candidatesTokenCount: response.usageMetadata.candidatesTokenCount,
+            thoughtsTokenCount: response.usageMetadata.thoughtsTokenCount,
+            totalTokenCount: response.usageMetadata.totalTokenCount
+          }
+        : undefined;
+
       const text = response.text;
       if (!text || !text.trim()) {
-        throw new Error('gemini-2.5-flash devolvió una respuesta de texto vacía.');
+        throw new Error(`${GEMINI_MODEL} devolvió una respuesta de texto vacía.`);
       }
       geminiMarkdownText = text.trim();
     } catch (sdkErr: any) {
@@ -573,7 +789,9 @@ Sugerencia: [pregunta breve en español]`.trim();
 
       if (isAbort) {
         console.warn('SDK lanzó AbortError, ejecutando fallback REST con window.fetch...');
-        geminiMarkdownText = await callGeminiRestFallback(apiKey, prompt);
+        const restRes = await callGeminiRestFallback(apiKey, prompt);
+        geminiMarkdownText = restRes.text.trim();
+        usageMetadata = restRes.usageMetadata;
       } else {
         throw sdkErr;
       }
@@ -583,9 +801,59 @@ Sugerencia: [pregunta breve en español]`.trim();
     geminiErrorFormatted = gemErr.formatted;
     console.error(gemErr.formatted);
   }
+  geminiMs = Math.round(performance.now() - geminiStart);
+
+  const emitDebug = (
+    status: 'ok' | 'fallback' | 'error',
+    parsedCount: number,
+    finalCount: number,
+    filteredOut: Array<{ cardName: string; reason: string }>,
+    errorText?: string
+  ) => {
+    if (!isAgentDebugEnabled()) return;
+    recordAgentDebugLog({
+      id: `dbg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toLocaleTimeString(),
+      source,
+      model: GEMINI_MODEL,
+      userPrompt: params.userPrompt,
+      commander: commanderDisplay,
+      forceRethink: Boolean(params.forceRethink),
+      cacheHit: false,
+      deduped: false,
+      status,
+      durationMs: Math.round(performance.now() - startedAt),
+      timings: { edhrecMs, scryfallMs, geminiMs, enrichMs },
+      edhrec: {
+        ok: Boolean(edhrecData?.ok),
+        url: edhrecData?.url,
+        candidatesCount: edhrecCandidateEntries.length,
+        error: edhrecData?.errorMessage
+      },
+      scryfall: {
+        poolCount: scryfallBudgetPool.length,
+        verifiedEdhrecCount: verifiedEdhrecCards.length,
+        errors: scryfallErrors
+      },
+      prompt: {
+        charLength: prompt.length,
+        approxTokens: Math.ceil(prompt.length / 4),
+        text: prompt
+      },
+      usageMetadata,
+      rawGeminiText: geminiMarkdownText || undefined,
+      parsing: {
+        parsedCount,
+        finalCount,
+        filteredOut
+      },
+      error: errorText
+    });
+  };
 
   // Step 3: If Gemini succeeded, parse Markdown & enrich recommended cards with Scryfall
   if (geminiMarkdownText) {
+    const enrichStart = performance.now();
     const parsedMd = parseMarkdownRecommendations(
       geminiMarkdownText,
       knownCandidateNames,
@@ -594,6 +862,13 @@ Sugerencia: [pregunta breve en español]`.trim();
     );
 
     const localScryfallMap = new Map<string, ScryfallCard>();
+    // Reuse already-loaded Scryfall data from deck/sideboard, EDHREC verified pool, and Scryfall budget pool
+    for (const dc of params.deckState.cards) {
+      if (dc.scryfallData) {
+        localScryfallMap.set(dc.name.toLowerCase(), dc.scryfallData);
+        localScryfallMap.set(dc.scryfallData.name.toLowerCase(), dc.scryfallData);
+      }
+    }
     for (const v of verifiedEdhrecCards) {
       localScryfallMap.set(v.scryfall.name.toLowerCase(), v.scryfall);
     }
@@ -607,13 +882,18 @@ Sugerencia: [pregunta breve en español]`.trim();
 
     if (namesToFetch.length > 0) {
       try {
-        const fetched = await fetchCardsBatch(namesToFetch);
-        fetched.forEach((sc, idx) => {
+        const fetchedMap = await fetchCardsCollection(namesToFetch);
+        for (const requestedName of namesToFetch) {
+          const lower = requestedName.toLowerCase();
+          const sc =
+            fetchedMap.get(`name:${lower}`) ||
+            fetchedMap.get(lower) ||
+            fetchedMap.get(lower.split('//')[0].trim());
           if (sc) {
             localScryfallMap.set(sc.name.toLowerCase(), sc);
-            localScryfallMap.set(namesToFetch[idx].toLowerCase(), sc);
+            localScryfallMap.set(lower, sc);
           }
-        });
+        }
       } catch (err) {
         const scryErr = formatTaggedError('[Fallo en Scryfall]', err);
         scryfallErrors.push(scryErr.formatted);
@@ -622,10 +902,13 @@ Sugerencia: [pregunta breve en español]`.trim();
     }
 
     const enrichedRecs: CardRecommendation[] = [];
+    const filteredOut: Array<{ cardName: string; reason: string }> = [];
+
     for (const rec of parsedMd.parsedRecs) {
       const scryfallCard = localScryfallMap.get(rec.cardName.toLowerCase());
 
       if (scryfallCard && !isColorIdentityLegal(scryfallCard.color_identity, commanderColors)) {
+        filteredOut.push({ cardName: rec.cardName, reason: 'identidad de color ilegal' });
         continue;
       }
 
@@ -638,6 +921,7 @@ Sugerencia: [pregunta breve en español]`.trim();
       const canonicalName = scryfallCard ? scryfallCard.name : rec.cardName;
       const isInMain = existingMainNamesSet.has(canonicalName.toLowerCase());
       if (isInMain && !rec.isSideboardCandidate) {
+        filteredOut.push({ cardName: canonicalName, reason: 'ya está en el mazo principal' });
         continue;
       }
 
@@ -660,7 +944,16 @@ Sugerencia: [pregunta breve en español]`.trim();
     }
 
     const finalRecs = budgetConstraint.strictBudgetEnforcement
-      ? enrichedRecs.filter((r) => r.budgetCompliant !== false)
+      ? enrichedRecs.filter((r) => {
+          if (r.budgetCompliant === false) {
+            filteredOut.push({
+              cardName: r.cardName,
+              reason: `sobre presupuesto (${r.estimatedPriceUsd} > $${effectiveMaxPerCard.toFixed(2)})`
+            });
+            return false;
+          }
+          return true;
+        })
       : enrichedRecs;
 
     let finalOutputRecs = finalRecs;
@@ -698,9 +991,10 @@ Sugerencia: [pregunta breve en español]`.trim();
       }));
     }
 
+    enrichMs = Math.round(performance.now() - enrichStart);
     const combinedScryfallErr = scryfallErrors.length > 0 ? scryfallErrors.join('\n\n') : undefined;
 
-    return {
+    const result: CommanderAgentResult = {
       agentResponseText: parsedMd.cleanText,
       recommendations: finalOutputRecs,
       reasonIfEmpty:
@@ -721,6 +1015,13 @@ Sugerencia: [pregunta breve en español]`.trim();
               'Re-recomendar con un enfoque alternativo'
             ]
     };
+
+    if (canUseCache && !combinedScryfallErr) {
+      setCachedAgentResult(cacheKey, result);
+    }
+
+    emitDebug('ok', parsedMd.parsedRecs.length, finalOutputRecs.length, filteredOut, combinedScryfallErr);
+    return result;
   }
 
   // Gemini failed: report exact [Fallo en Gemini] + any [Fallo en Scryfall] with full error.stack
@@ -741,6 +1042,8 @@ Sugerencia: [pregunta breve en español]`.trim();
       edhrecInclusion: v.entry.inclusion,
       source: 'EDHREC + Scryfall'
     }));
+
+    emitDebug('fallback', 0, edhrecFallbackRecs.length, [], allDiagnostics);
 
     return {
       agentResponseText: `No se pudo generar el análisis conversacional de Gemini, pero obtuve estas recomendaciones verificadas directamente de EDHREC y Scryfall para ${commanderDisplay}:`,
@@ -763,6 +1066,8 @@ Sugerencia: [pregunta breve en español]`.trim();
       source: 'Scryfall'
     }));
 
+    emitDebug('fallback', 0, scryfallFallbackRecs.length, [], allDiagnostics);
+
     return {
       agentResponseText: `No se pudo completar la llamada a Gemini, pero consulté Scryfall directamente por popularidad EDHREC dentro de tus colores y presupuesto:`,
       recommendations: scryfallFallbackRecs,
@@ -771,6 +1076,8 @@ Sugerencia: [pregunta breve en español]`.trim();
       suggestedPromptOptions: ['Reintentar análisis con Urza IA']
     };
   }
+
+  emitDebug('error', 0, 0, [], allDiagnostics);
 
   return {
     agentResponseText:

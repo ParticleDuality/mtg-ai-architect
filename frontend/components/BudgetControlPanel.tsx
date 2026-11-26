@@ -1,6 +1,7 @@
 import React from 'react';
-import { DollarSign, Sliders, ShieldAlert, Sparkles, TrendingDown } from 'lucide-react';
+import { Sliders } from 'lucide-react';
 import { BudgetConstraint } from '../types';
+import { useCurrency } from '../contexts/CurrencyContext';
 
 interface BudgetControlPanelProps {
   constraint: BudgetConstraint;
@@ -13,6 +14,7 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
   onChange,
   currentTotalDeckPrice
 }) => {
+  const { currency, formatUsdAmount } = useCurrency();
   const isPerCard = constraint.mode === 'per_card';
 
   // Preset quick buttons
@@ -61,7 +63,7 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
           </div>
           <div>
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-100 flex items-center gap-1.5">
-              Control de Presupuesto (Scryfall USD)
+              Control de Presupuesto ({currency})
               <span className="text-[9px] bg-emerald-950 text-emerald-300 border border-emerald-800 px-1.5 py-0.2 rounded font-mono">
                 Activo
               </span>
@@ -109,8 +111,9 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
               {isPerCard ? 'Precio Máximo por Carta Sugerida:' : 'Límite Máximo del Mazo Completo:'}
             </span>
             <span className="text-base font-extrabold text-amber-300 font-mono flex items-center">
-              <DollarSign className="w-4 h-4 text-emerald-400 -mr-0.5" />
-              {isPerCard ? constraint.maxPerCardUsd.toFixed(2) : constraint.maxTotalDeckUsd.toFixed(2)} USD
+              {formatUsdAmount(isPerCard ? constraint.maxPerCardUsd : constraint.maxTotalDeckUsd, {
+                showCode: true
+              })}
             </span>
           </div>
 
@@ -150,7 +153,7 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
                     : 'bg-slate-800/60 text-slate-400 border-slate-700 hover:text-slate-200'
                 }`}
               >
-                ${preset.toFixed(isPerCard ? 2 : 0)}
+                {formatUsdAmount(preset)}
               </button>
             ))}
           </div>
@@ -160,7 +163,9 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
         <div className="bg-[#141724] border border-slate-800 rounded-lg p-2.5 flex flex-col justify-center space-y-1">
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-slate-400">Coste actual mazo:</span>
-            <span className="font-mono font-bold text-slate-200">${currentTotalDeckPrice.toFixed(2)} USD</span>
+            <span className="font-mono font-bold text-slate-200">
+              {formatUsdAmount(currentTotalDeckPrice, { showCode: true })}
+            </span>
           </div>
 
           {!isPerCard && (
@@ -173,7 +178,9 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
                   isOverTotalBudget ? 'text-rose-400' : 'text-emerald-400'
                 }`}
               >
-                {isOverTotalBudget ? `+$${budgetDifference.toFixed(2)}` : `$${budgetDifference.toFixed(2)}`}
+                {isOverTotalBudget
+                  ? `+${formatUsdAmount(budgetDifference)}`
+                  : formatUsdAmount(budgetDifference)}
               </span>
             </div>
           )}

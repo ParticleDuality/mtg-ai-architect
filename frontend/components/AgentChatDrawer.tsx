@@ -19,7 +19,8 @@ import {
   EdhrecCommanderData
 } from '../types';
 import { askCommanderAgent } from '../services/geminiAgentService';
-import { fetchCardByName } from '../services/scryfallService';
+import { fetchCardByName, getCardImageUrl } from '../services/scryfallService';
+import { useCurrency } from '../contexts/CurrencyContext';
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -114,6 +115,8 @@ interface AgentChatDrawerProps {
   onSelectCardPreview?: (card: ScryfallCard) => void;
   onCardHover?: (card: ScryfallCard | undefined, cardName: string, event: React.MouseEvent) => void;
   onCardLeave?: () => void;
+  isExternalBusy?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export const AgentChatDrawer: React.FC<AgentChatDrawerProps> = ({
@@ -123,8 +126,11 @@ export const AgentChatDrawer: React.FC<AgentChatDrawerProps> = ({
   onSetObjective,
   onSelectCardPreview,
   onCardHover,
-  onCardLeave
+  onCardLeave,
+  isExternalBusy = false,
+  onBusyChange
 }) => {
+  const { formatCardPrice } = useCurrency();
   const [messages, setMessages] = useState<AgentChatMessage[]>([
     {
       id: 'welcome',
@@ -153,10 +159,12 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
     scrollToBottom();
   }, [messages, isLoading]);
 
+  const isBusy = isLoading || isExternalBusy;
+
   const handleSendMessage = async (textToSend?: string, forceRethink: boolean = false) => {
     const text = textToSend || inputText;
     if (!text.trim() && !forceRethink) return;
-    if (isLoading) return;
+    if (isBusy) return;
 
     const queryText = forceRethink
       ? 'Re-recomienda cartas diferentes con nuevas sinergias económicas'
@@ -177,6 +185,7 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
     setMessages((prev) => [...prev, userMsg]);
     setInputText('');
     setIsLoading(true);
+    onBusyChange?.(true);
 
     try {
       const previouslySuggested = messages
@@ -188,7 +197,8 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
         userPrompt: queryText,
         conversationHistory: currentHistory,
         forceRethink,
-        excludedCardNames: forceRethink ? previouslySuggested : undefined
+        excludedCardNames: forceRethink ? previouslySuggested : undefined,
+        source: 'chat'
       });
 
       if (response.detectedObjective) {
@@ -242,6 +252,7 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
       ]);
     } finally {
       setIsLoading(false);
+      onBusyChange?.(false);
     }
   };
 
@@ -284,11 +295,11 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
 
         <button
           onClick={() => handleSendMessage('Re-recomendar cartas', true)}
-          disabled={isLoading}
+          disabled={isBusy}
           className="p-1.5 text-amber-400 hover:text-amber-200 bg-slate-800/80 hover:bg-slate-700 rounded-lg border border-slate-700 text-xs flex items-center gap-1 transition disabled:opacity-50"
           title="Forzar al agente a repensar las recomendaciones"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
           <span className="hidden sm:inline">Repensar</span>
         </button>
       </div>
@@ -316,74 +327,92 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
                     <Sparkles className="w-3.5 h-3.5" /> Cartas verificadas (EDHREC + Scryfall):
                   </div>
                   <div className="grid grid-cols-1 gap-2">
-                    {msg.recommendations.map((rec, i) => (
-                      <div
-                        key={i}
-                        onMouseEnter={(e) =>
-                          onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
-                        }
-                        onMouseMove={(e) =>
-                          onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
-                        }
-                        onMouseLeave={() => onCardLeave && onCardLeave()}
-                        className="bg-[#0e1017] hover:bg-slate-900 border border-slate-800 hover:border-amber-500/50 p-2.5 rounded-lg flex items-center justify-between gap-2 transition"
-                      >
+                    {msg.recommendations.map((rec, i) => {
+                      const thumbUrl = rec.scryfallData
+                        ? getCardImageUrl(rec.scryfallData, 'small')
+                        : null;
+                      return (
                         <div
-                          className="flex-1 min-w-0 cursor-pointer"
-                          onClick={() => handleCardClick(rec)}
+                          key={i}
+                          onMouseEnter={(e) =>
+                            onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
+                          }
+                          onMouseMove={(e) =>
+                            onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
+                          }
+                          onMouseLeave={() => onCardLeave && onCardLeave()}
+                          className="bg-[#0e1017] hover:bg-slate-900 border border-slate-800 hover:border-amber-500/50 p-2.5 rounded-lg flex items-center justify-between gap-2.5 transition group"
                         >
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-bold text-amber-300 hover:underline truncate">
-                              {rec.cardName}
-                            </span>
-                            <span className="text-[10px] text-emerald-400 bg-emerald-950/70 px-1.5 py-0.2 rounded border border-emerald-800/40">
-                              {rec.estimatedPriceUsd}
-                            </span>
-                            {typeof rec.edhrecSynergy === 'number' && (
-                              <span className="text-[10px] text-blue-300 bg-blue-950/70 px-1.5 py-0.2 rounded border border-blue-800/40 font-mono flex items-center gap-0.5">
-                                <TrendingUp className="w-2.5 h-2.5" />
-                                {rec.edhrecSynergy >= 0
-                                  ? `+${rec.edhrecSynergy}%`
-                                  : `${rec.edhrecSynergy}%`}
-                              </span>
-                            )}
-                            <span className="text-[10px] text-slate-400 bg-slate-800 px-1.5 py-0.2 rounded">
-                              {rec.roleCategory}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">
-                            {rec.reason}
-                          </p>
-                          {rec.isSideboardCandidate && (
-                            <p className="text-[10px] text-purple-300 font-semibold mt-0.5">
-                              ★ Proviene de tu Sideboard
-                            </p>
-                          )}
-                          {rec.replacesCardName && (
-                            <p className="text-[10px] text-rose-300/80 mt-0.5">
-                              ↺ Reemplaza a: <strong>{rec.replacesCardName}</strong>
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1 flex-shrink-0">
-                          <button
+                          <div
                             onClick={() => handleCardClick(rec)}
-                            className="p-1.5 text-slate-400 hover:text-amber-300 transition"
-                            title="Ver arte e información"
+                            className="relative cursor-pointer overflow-hidden rounded-md border border-slate-800 group-hover:border-amber-500/40 flex-shrink-0 w-11 h-16 bg-slate-900 flex items-center justify-center"
+                            title="Ver carta en detalle"
                           >
-                            <Eye className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => onApplyRecommendation(rec)}
-                            className="px-2.5 py-1.5 bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 rounded text-[11px] font-bold flex items-center gap-1 transition flex-shrink-0"
-                            title="Añadir al mazo"
+                            {thumbUrl ? (
+                              <img
+                                src={thumbUrl}
+                                alt={rec.cardName}
+                                loading="lazy"
+                                className="w-full h-full object-cover transition duration-200 group-hover:scale-105"
+                              />
+                            ) : (
+                              <span className="text-[9px] font-mono text-slate-500">MTG</span>
+                            )}
+                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
+                              <Eye className="w-3.5 h-3.5 text-amber-300" />
+                            </div>
+                          </div>
+
+                          <div
+                            className="flex-1 min-w-0 cursor-pointer"
+                            onClick={() => handleCardClick(rec)}
                           >
-                            <CheckCircle className="w-3 h-3" />
-                            <span>Aplicar</span>
-                          </button>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-amber-300 hover:underline truncate">
+                                {rec.cardName}
+                              </span>
+                              <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/70 px-1.5 py-0.2 rounded border border-emerald-800/40">
+                                {formatCardPrice(rec.scryfallData, { showCode: true }) || rec.estimatedPriceUsd}
+                              </span>
+                              {typeof rec.edhrecSynergy === 'number' && (
+                                <span className="text-[10px] text-blue-300 bg-blue-950/70 px-1.5 py-0.2 rounded border border-blue-800/40 font-mono flex items-center gap-0.5">
+                                  <TrendingUp className="w-2.5 h-2.5" />
+                                  {rec.edhrecSynergy >= 0
+                                    ? `+${rec.edhrecSynergy}%`
+                                    : `${rec.edhrecSynergy}%`}
+                                </span>
+                              )}
+                              <span className="text-[10px] text-slate-400 bg-slate-800 px-1.5 py-0.2 rounded">
+                                {rec.roleCategory}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">
+                              {rec.reason}
+                            </p>
+                            {rec.isSideboardCandidate && (
+                              <p className="text-[10px] text-purple-300 font-semibold mt-0.5">
+                                ★ Proviene de tu Sideboard
+                              </p>
+                            )}
+                            {rec.replacesCardName && (
+                              <p className="text-[10px] text-rose-300/80 mt-0.5">
+                                ↺ Reemplaza a: <strong>{rec.replacesCardName}</strong>
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 flex-shrink-0">
+                            <button
+                              onClick={() => onApplyRecommendation(rec)}
+                              className="px-2.5 py-1.5 bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 rounded text-[11px] font-bold flex items-center gap-1 transition flex-shrink-0"
+                              title="Añadir al mazo"
+                            >
+                              <CheckCircle className="w-3 h-3" />
+                              <span>Aplicar</span>
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -420,7 +449,7 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
                     onClick={() =>
                       handleSendMessage(opt, opt.toLowerCase().includes('re-recomendar'))
                     }
-                    disabled={isLoading}
+                    disabled={isBusy}
                     className="text-[11px] bg-[#1a1e2d] hover:bg-amber-950/50 hover:text-amber-300 text-slate-300 border border-slate-700/60 px-2.5 py-1 rounded-full transition text-left flex items-center gap-1 disabled:opacity-50"
                   >
                     <span>{opt}</span>
@@ -455,12 +484,12 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
             placeholder="Define tu estrategia o pide cartas al agente..."
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            disabled={isLoading}
+            disabled={isBusy}
             className="flex-1 bg-[#0d0f18] border border-mtg-border rounded-lg px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500"
           />
           <button
             type="submit"
-            disabled={isLoading || !inputText.trim()}
+            disabled={isBusy || !inputText.trim()}
             className="p-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 rounded-lg transition"
           >
             <Send className="w-4 h-4" />

@@ -20,6 +20,7 @@ import {
   EdhrecCommanderData
 } from '../types';
 import { getCardImageUrl, fetchCardByName } from '../services/scryfallService';
+import { useCurrency } from '../contexts/CurrencyContext';
 
 interface RecommendationsTabProps {
   recommendations: CardRecommendation[];
@@ -54,6 +55,8 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
   errorDetails,
   edhrecData
 }) => {
+  const { formatCardPrice, formatUsdAmount } = useCurrency();
+
   const handleInspectCard = async (rec: CardRecommendation) => {
     if (rec.scryfallData) {
       onPreviewCard(rec.scryfallData);
@@ -71,8 +74,8 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
 
   const ceilingText =
     budgetConstraint.mode === 'per_card'
-      ? `$${budgetConstraint.maxPerCardUsd.toFixed(2)} USD/carta`
-      : `presupuesto total de $${budgetConstraint.maxTotalDeckUsd.toFixed(2)} USD`;
+      ? `${formatUsdAmount(budgetConstraint.maxPerCardUsd, { showCode: true })}/carta`
+      : `presupuesto total de ${formatUsdAmount(budgetConstraint.maxTotalDeckUsd, { showCode: true })}`;
 
   return (
     <div className="space-y-4">
@@ -211,14 +214,13 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
 
                     <div className="flex items-center gap-1.5 mt-2 flex-wrap">
                       <span
-                        className={`text-xs font-semibold px-2 py-0.5 rounded flex items-center gap-1 ${
+                        className={`text-xs font-semibold font-mono px-2 py-0.5 rounded flex items-center gap-1 ${
                           isCompliant
                             ? 'text-emerald-300 bg-emerald-950/70 border border-emerald-800/40'
                             : 'text-amber-300 bg-amber-950/70 border border-amber-800/40'
                         }`}
                       >
-                        <DollarSign className="w-3 h-3" />
-                        {rec.estimatedPriceUsd}
+                        {formatCardPrice(card, { showCode: true }) || rec.estimatedPriceUsd}
                       </span>
                       <span className="text-[10px] text-slate-300 bg-slate-800 px-2 py-0.5 rounded">
                         {rec.roleCategory}

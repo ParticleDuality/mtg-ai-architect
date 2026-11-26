@@ -16,6 +16,7 @@ app.use(express.json({limit: process?.env?.API_PAYLOAD_MAX_SIZE || "7mb"}));
 
 const PORT = process?.env?.API_BACKEND_PORT || 5000;
 const API_BACKEND_HOST = process?.env?.API_BACKEND_HOST || "127.0.0.1";
+const IS_DEV = process?.env?.NODE_ENV !== 'production';
 
 const GOOGLE_CLOUD_LOCATION = process?.env?.GOOGLE_CLOUD_LOCATION;
 const GOOGLE_CLOUD_PROJECT = process?.env?.GOOGLE_CLOUD_PROJECT;
@@ -426,6 +427,7 @@ app.post('/api-proxy', async (req, res) => {
     };
 
     // 5. Make the call to the API
+    const upstreamStart = Date.now();
     const apiResponse = await fetch(apiUrl, apiFetchOptions);
 
     // 6. Respond to the client based on stream type
@@ -491,8 +493,19 @@ app.post('/api-proxy', async (req, res) => {
       });
     } else {
       // Non-streaming response handling
-      console.log(`[Node Proxy] Sending JSON response for ${apiClient.name}`);
       const data = await apiResponse.json();
+      if (IS_DEV) {
+        const elapsedMs = Date.now() - upstreamStart;
+        const usage = data?.usageMetadata;
+        const usageInfo = usage
+          ? ` | tokens(in=${usage.promptTokenCount ?? '?'}, out=${usage.candidatesTokenCount ?? '?'}, think=${usage.thoughtsTokenCount ?? 0}, total=${usage.totalTokenCount ?? '?'})`
+          : '';
+        console.log(
+          `[Node Proxy][DEV] ${apiClient.name} (${extractedParams?.model}) -> HTTP ${apiResponse.status} in ${elapsedMs}ms${usageInfo}`
+        );
+      } else {
+        console.log(`[Node Proxy] Sending JSON response for ${apiClient.name}`);
+      }
       res.status(apiResponse.status).json(data);
     }
   } catch (error) {

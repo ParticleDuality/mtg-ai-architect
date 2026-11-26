@@ -31,6 +31,7 @@ import {
   searchByOracleTag 
 } from '../services/scryfallService';
 import { CardAutocompleteInput } from './CardAutocompleteInput';
+import { useCurrency } from '../contexts/CurrencyContext';
 
 interface DeckListViewProps {
   cards: DeckCard[];
@@ -128,6 +129,7 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
   onChangeViewMode,
   recentlyAddedCardIds = new Set()
 }) => {
+  const { formatCardPrice, formatUsdAmount } = useCurrency();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTag, setActiveTag] = useState<QuickTagOption | null>(null);
   const [tagResults, setTagResults] = useState<ScryfallCard[]>([]);
@@ -287,9 +289,9 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
         {/* Hover overlay with actions */}
         <div className="absolute inset-0 bg-black/60 backdrop-blur-xs opacity-0 group-hover:opacity-100 transition flex flex-col justify-between p-2">
           <div className="text-right">
-            {card.scryfallData?.prices?.usd && (
-              <span className="text-[10px] font-bold text-emerald-300 bg-black/80 px-1.5 py-0.5 rounded border border-emerald-500/50">
-                ${card.scryfallData.prices.usd}
+            {formatCardPrice(card.scryfallData) && (
+              <span className="text-[10px] font-bold font-mono text-emerald-300 bg-black/80 px-1.5 py-0.5 rounded border border-emerald-500/50">
+                {formatCardPrice(card.scryfallData)}
               </span>
             )}
           </div>
@@ -450,7 +452,7 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
               Lista del Mazo
             </h3>
             <span className="text-xs bg-slate-800 text-amber-400 px-2 py-0.5 rounded font-mono">
-              ${totalPrice.toFixed(2)} USD
+              {formatUsdAmount(totalPrice, { showCode: true })}
             </span>
             <span className={`text-xs px-2 py-0.5 rounded font-mono font-bold ${
               mainboardCount === 100 
@@ -633,9 +635,9 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
                       </span>
                       <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-mono">
                         <span>{scryCard.mana_cost || 'CMC ' + scryCard.cmc}</span>
-                        {scryCard.prices?.usd && (
+                        {formatCardPrice(scryCard) && (
                           <span className="text-emerald-400 font-bold">
-                            ${scryCard.prices.usd}
+                            {formatCardPrice(scryCard)}
                           </span>
                         )}
                       </div>
@@ -720,7 +722,7 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
                     {categoryCards.map((card) => {
                       const isCmdr = card.isCommander || commander?.id === card.id;
                       const isRecent = recentlyAddedCardIds.has(card.id);
-                      const price = card.scryfallData?.prices?.usd;
+                      const price = formatCardPrice(card.scryfallData);
 
                       return (
                         <div
@@ -778,7 +780,7 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
                           <div className="flex items-center gap-2 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                             {price && (
                               <span className="text-[10px] text-emerald-400/90 font-mono bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-800/30">
-                                ${price}
+                                {price}
                               </span>
                             )}
                             <div className="flex items-center opacity-70 group-hover:opacity-100 transition gap-1">
@@ -849,8 +851,8 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
                             {isRecent && <span className="text-[8px] text-amber-400 font-bold">*</span>}
                           </div>
                           <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400" onClick={(e) => e.stopPropagation()}>
-                            {card.scryfallData?.prices?.usd && (
-                              <span className="text-emerald-400">${card.scryfallData.prices.usd}</span>
+                            {formatCardPrice(card.scryfallData) && (
+                              <span className="text-emerald-400">{formatCardPrice(card.scryfallData)}</span>
                             )}
                             <button
                               onClick={() => onToggleSideboard(card.id)}
@@ -977,9 +979,9 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                      {card.scryfallData?.prices?.usd && (
+                      {formatCardPrice(card.scryfallData) && (
                         <span className="text-[10px] text-emerald-400 font-mono">
-                          ${card.scryfallData.prices.usd}
+                          {formatCardPrice(card.scryfallData)}
                         </span>
                       )}
                       <button

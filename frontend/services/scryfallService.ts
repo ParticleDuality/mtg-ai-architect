@@ -115,6 +115,218 @@ export async function fetchCardByName(cardName: string): Promise<ScryfallCard | 
   return data;
 }
 
+export interface CardCollectionQuery {
+  name: string;
+  set?: string;
+  collectorNumber?: string;
+}
+
+export function buildCardCollectionKey(query: CardCollectionQuery): string {
+  const nameKey = query.name.trim().toLowerCase();
+  const setKey = query.set?.trim().toLowerCase();
+  const numKey = query.collectorNumber?.trim().toLowerCase();
+  if (setKey && numKey) return `set:${setKey}#${numKey}`;
+  if (setKey) return `name:${nameKey}@${setKey}`;
+  return `name:${nameKey}`;
+}
+
+function indexCardInMap(map: Map<string, ScryfallCard>, card: ScryfallCard, queryKey?: string) {
+  const fullName = card.name.toLowerCase();
+  const setKey = card.set?.toLowerCase();
+  const numKey = card.collector_number?.toLowerCase();
+
+  if (queryKey) {
+    map.set(queryKey, card);
+    cardCache.set(queryKey, card);
+  }
+  if (setKey && numKey) {
+    const exactKey = `set:${setKey}#${numKey}`;
+    map.set(exactKey, card);
+    cardCache.set(exactKey, card);
+  }
+  if (setKey) {
+    const nameSetKey = `name:${fullName}@${setKey}`;
+    map.set(nameSetKey, card);
+    cardCache.set(nameSetKey, card);
+  }
+
+  map.set(`name:${fullName}`, card);
+  map.set(fullName, card);
+  cardCache.set(fullName, card);
+  cardCache.set(card.id, card);
+
+  if (card.name.includes('//')) {
+    const frontKey = card.name.split('//')[0].trim().toLowerCase();
+    if (setKey) {
+      map.set(`name:${frontKey}@${setKey}`, card);
+    }
+    map.set(`name:${frontKey}`, card);
+    map.set(frontKey, card);
+    cardCache.set(frontKey, card);
+  }
+}
+
+/**
+ * Bulk-fetches cards using Scryfall's POST /cards/collection endpoint (up to 75 cards per request).
+ * Preserves exact printing (set + collector_number, or name + set) when provided,
+ * with automatic fallback to name-only and fuzzy lookup if a specific printing is not found.
+ */
+export async function fetchCardsCollection(
+  inputs: Array<string | CardCollectionQuery>
+): Promise<Map<string, ScryfallCard>> {
+  const resultMap = new Map<string, ScryfallCard>();
+  const pendingQueries: Array<{ query: CardCollectionQuery; key: string }> = [];
+  const seenKeys = new Set<string>();
+
+  for (const rawInput of inputs) {
+    const query: CardCollectionQuery =
+      typeof rawInput === 'string' ? { name: rawInput.trim() } : {
+        name: rawInput.name.trim(),
+        set: rawInput.set?.trim().toLowerCase() || undefined,
+        collectorNumber: rawInput.collectorNumber?.trim() || undefined
+      };
+    if (!query.name && !(query.set && query.collectorNumber)) continue;
+
+    const key = buildCardCollectionKey(query);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const cached = cardCache.get(key);
+    if (cached) {
+      resultMap.set(key, cached);
+      indexCardInMap(resultMap, cached, key);
+    } else {
+      pendingQueries.push({ query, key });
+    }
+  }
+
+  const fallbackByNameQueries: Array<{ query: CardCollectionQuery; key: string }> = [];
+  const chunkSize = 75;
+
+  for (let i = 0; i < pendingQueries.length; i += chunkSize) {
+    const chunk = pendingQueries.slice(i, i + chunkSize);
+    const identifiers = chunk.map(({ query }) => {
+      if (query.set && query.collectorNumber) {
+        return { set: query.set, collector_number: query.collectorNumber };
+      }
+      if (query.set) {
+        return { name: query.name, set: query.set };
+      }
+      return { name: query.name };
+    });
+
+    try {
+      const res = await fetch(`${SCRYFALL_BASE}/cards/collection`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify({ identifiers })
+      });
+
+      if (!res.ok) {
+        throw new ScryfallError(
+          `Scryfall /cards/collection respondió HTTP ${res.status}`,
+          res.status
+        );
+      }
+
+      const json = await res.json();
+      const foundCards: ScryfallCard[] = Array.isArray(json?.data) ? json.data : [];
+
+      for (const card of foundCards) {
+        indexCardInMap(resultMap, card);
+      }
+
+      // Any query in this chunk still not resolved goes to fallback
+      for (const item of chunk) {
+        if (!resultMap.has(item.key)) {
+          const frontNameKey = `name:${item.query.name.split('//')[0].trim().toLowerCase()}`;
+          if (!item.query.set && resultMap.has(frontNameKey)) {
+            resultMap.set(item.key, resultMap.get(frontNameKey)!);
+          } else {
+            fallbackByNameQueries.push(item);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Fallo en /cards/collection, usando fallback por nombre:', err);
+      fallbackByNameQueries.push(...chunk);
+    }
+
+    if (i + chunkSize < pendingQueries.length) {
+      await delay(100);
+    }
+  }
+
+  // Second pass: if an exact (set + collector_number) or (name + set) wasn't found, retry by name in bulk
+  const exactPrintFallbacks = fallbackByNameQueries.filter(
+    (item) => (item.query.set || item.query.collectorNumber) && item.query.name
+  );
+  const fuzzyFallbacks: Array<{ query: CardCollectionQuery; key: string }> = fallbackByNameQueries.filter(
+    (item) => !(item.query.set || item.query.collectorNumber)
+  );
+
+  for (let i = 0; i < exactPrintFallbacks.length; i += chunkSize) {
+    const chunk = exactPrintFallbacks.slice(i, i + chunkSize);
+    try {
+      const res = await fetch(`${SCRYFALL_BASE}/cards/collection`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify({
+          identifiers: chunk.map(({ query }) => ({ name: query.name }))
+        })
+      });
+
+      if (res.ok) {
+        const json = await res.json();
+        const foundCards: ScryfallCard[] = Array.isArray(json?.data) ? json.data : [];
+        for (const card of foundCards) {
+          indexCardInMap(resultMap, card);
+        }
+      }
+    } catch {
+      // Fall through to fuzzy fallback below
+    }
+
+    for (const item of chunk) {
+      const byName =
+        resultMap.get(`name:${item.query.name.toLowerCase()}`) ||
+        resultMap.get(`name:${item.query.name.split('//')[0].trim().toLowerCase()}`);
+      if (byName) {
+        resultMap.set(item.key, byName);
+      } else {
+        fuzzyFallbacks.push(item);
+      }
+    }
+  }
+
+  // Third pass: isolated fuzzy fallback for any remaining unmatched names
+  for (let i = 0; i < fuzzyFallbacks.length; i++) {
+    const { query, key } = fuzzyFallbacks[i];
+    if (resultMap.has(key) || !query.name) continue;
+
+    try {
+      const card = await fetchCardByName(query.name);
+      if (card) {
+        indexCardInMap(resultMap, card, key);
+      }
+    } catch {
+      // Ignore individual lookup failures so the rest of the deck imports cleanly
+    }
+
+    if (i < fuzzyFallbacks.length - 1) {
+      await delay(60);
+    }
+  }
+
+  return resultMap;
+}
+
 /**
  * Fetches multiple cards in small batches respecting Scryfall rate guidelines
  */

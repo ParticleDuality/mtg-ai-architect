@@ -1,7 +1,8 @@
 import React from 'react';
-import { X, ExternalLink, DollarSign, Tag, ShieldCheck } from 'lucide-react';
+import { X, ExternalLink, Tag, ShieldCheck } from 'lucide-react';
 import { ScryfallCard } from '../types';
 import { getCardImageUrl } from '../services/scryfallService';
+import { CurrencyCode, useCurrency } from '../contexts/CurrencyContext';
 
 interface CardModalProps {
   card: ScryfallCard | null;
@@ -9,9 +10,18 @@ interface CardModalProps {
 }
 
 export const CardModal: React.FC<CardModalProps> = ({ card, onClose }) => {
+  const { currency, getCardPriceInCurrency, formatAmountInCurrency } = useCurrency();
   if (!card) return null;
 
   const imageUrl = getCardImageUrl(card);
+  const priceEntries = (['USD', 'EUR', 'COP'] as CurrencyCode[]).map((code) => {
+    const amount = getCardPriceInCurrency(card, code);
+    return {
+      code,
+      label: amount !== null ? formatAmountInCurrency(amount, code, { showCode: true }) : `${code}: N/D`,
+      isActive: code === currency
+    };
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
@@ -51,17 +61,20 @@ export const CardModal: React.FC<CardModalProps> = ({ card, onClose }) => {
           </div>
 
           <div className="space-y-3 pt-2 border-t border-slate-800">
-            {/* Price Tags */}
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-1.5 bg-emerald-950/60 border border-emerald-800/50 px-3 py-1.5 rounded-lg text-emerald-300 text-xs font-semibold">
-                <DollarSign className="w-3.5 h-3.5" />
-                <span>USD: {card.prices?.usd ? `$${card.prices.usd}` : 'N/D'}</span>
-              </div>
-              {card.prices?.eur && (
-                <div className="flex items-center gap-1.5 bg-slate-800/70 border border-slate-700 px-3 py-1.5 rounded-lg text-slate-300 text-xs">
-                  <span>EUR: €{card.prices.eur}</span>
+            {/* Price Tags (USD, EUR, COP) */}
+            <div className="flex flex-wrap items-center gap-2">
+              {priceEntries.map((entry) => (
+                <div
+                  key={entry.code}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-mono ${
+                    entry.isActive
+                      ? 'bg-emerald-950/70 border border-emerald-500/60 text-emerald-300 font-bold'
+                      : 'bg-slate-800/70 border border-slate-700 text-slate-300'
+                  }`}
+                >
+                  <span>{entry.label}</span>
                 </div>
-              )}
+              ))}
             </div>
 
             {/* Colors & Legality */}

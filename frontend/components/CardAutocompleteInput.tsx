@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, Loader2, Plus, Sparkles, Crown, X, DollarSign } from 'lucide-react';
+import { Search, Loader2, Plus, Sparkles, Crown, X } from 'lucide-react';
 import { ScryfallCard } from '../types';
 import { 
   autocompleteCards, 
@@ -7,6 +7,7 @@ import {
   fetchCardByName, 
   getCardImageUrl 
 } from '../services/scryfallService';
+import { useCurrency } from '../contexts/CurrencyContext';
 
 interface CardAutocompleteInputProps {
   value: string;
@@ -35,6 +36,7 @@ export const CardAutocompleteInput: React.FC<CardAutocompleteInputProps> = ({
   onCardLeave,
   clearOnSelect = false
 }) => {
+  const { formatCardPrice } = useCurrency();
   const [suggestions, setSuggestions] = useState<Array<{ name: string; card?: ScryfallCard }>>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
@@ -42,11 +44,20 @@ export const CardAutocompleteInput: React.FC<CardAutocompleteInputProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<number | null>(null);
+  const skipSearchForValueRef = useRef<string | null>(null);
 
   // Debounced search when input value changes
   useEffect(() => {
+    let cancelled = false;
+
     if (debounceTimerRef.current) {
       window.clearTimeout(debounceTimerRef.current);
+    }
+
+    if (skipSearchForValueRef.current !== null && value === skipSearchForValueRef.current) {
+      setIsLoading(false);
+      setIsOpen(false);
+      return;
     }
 
     const trimmed = value.trim();
@@ -64,6 +75,7 @@ export const CardAutocompleteInput: React.FC<CardAutocompleteInputProps> = ({
         if (isCommanderSearch) {
           // Query commander-specific search
           const cmdrResults = await searchCommanderSuggestions(trimmed);
+          if (cancelled) return;
           if (cmdrResults.length > 0) {
             setSuggestions(cmdrResults.map((c) => ({ name: c.name, card: c })));
             setIsOpen(true);
@@ -74,6 +86,7 @@ export const CardAutocompleteInput: React.FC<CardAutocompleteInputProps> = ({
 
         // Standard autocomplete lookup
         const cardNames = await autocompleteCards(trimmed);
+        if (cancelled) return;
         const list = cardNames.slice(0, 8).map((name) => ({ name }));
         setSuggestions(list);
         setIsOpen(list.length > 0);
@@ -83,6 +96,7 @@ export const CardAutocompleteInput: React.FC<CardAutocompleteInputProps> = ({
           const topCards = await Promise.all(
             list.slice(0, 3).map((item) => fetchCardByName(item.name))
           );
+          if (cancelled) return;
           setSuggestions((prev) =>
             prev.map((item, idx) => ({
               ...item,
@@ -93,11 +107,14 @@ export const CardAutocompleteInput: React.FC<CardAutocompleteInputProps> = ({
       } catch (err) {
         console.error('Error fetching suggestions:', err);
       } finally {
-        setIsLoading(false);
+        if (!cancelled) {
+          setIsLoading(false);
+        }
       }
     }, 180);
 
     return () => {
+      cancelled = true;
       if (debounceTimerRef.current) {
         window.clearTimeout(debounceTimerRef.current);
       }
@@ -116,17 +133,23 @@ export const CardAutocompleteInput: React.FC<CardAutocompleteInputProps> = ({
   }, []);
 
   const handleSelect = async (item: { name: string; card?: ScryfallCard }) => {
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    const nextValue = clearOnSelect ? '' : item.name;
+    skipSearchForValueRef.current = nextValue;
     setIsOpen(false);
+    setSuggestions([]);
+    setSelectedIndex(-1);
+    setIsLoading(false);
+    onCardLeave?.();
+
     let cardData = item.card;
     if (!cardData) {
       cardData = (await fetchCardByName(item.name)) || undefined;
     }
     onSelectCard(item.name, cardData);
-    if (clearOnSelect) {
-      onChange('');
-    } else {
-      onChange(item.name);
-    }
+    onChange(nextValue);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -177,6 +200,7 @@ export const CardAutocompleteInput: React.FC<CardAutocompleteInputProps> = ({
           autoFocus={autoFocus}
           placeholder={placeholder}
           onChange={(e) => {
+            skipSearchForValueRef.current = null;
             onChange(e.target.value);
             setSelectedIndex(-1);
           }}
@@ -275,14 +299,13 @@ export const CardAutocompleteInput: React.FC<CardAutocompleteInputProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 flex-shrink-0">
-                  {card?.prices?.usd && (
+                  {formatCardPrice(card) && (
                     <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded flex items-center ${
                       isSelected
                         ? 'bg-slate-950/20 text-slate-950'
                         : 'bg-emerald-950/70 text-emerald-400 border border-emerald-800/40'
                     }`}>
-                      <DollarSign className="w-2.5 h-2.5 mr-0.5" />
-                      {card.prices.usd}
+                      {formatCardPrice(card)}
                     </span>
                   )}
                   <span className={`p-1 rounded ${isSelected ? 'text-slate-950' : 'text-slate-400'}`}>

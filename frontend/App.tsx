@@ -35,8 +35,11 @@ import { AgentChatDrawer } from './components/AgentChatDrawer';
 import { RecommendationsTab } from './components/RecommendationsTab';
 import { CardHoverPreview, HoverPreviewState } from './components/CardHoverPreview';
 import { BudgetControlPanel } from './components/BudgetControlPanel';
+import { AgentDevDebugPanel } from './components/AgentDevDebugPanel';
+import { CurrencyCode, useCurrency } from './contexts/CurrencyContext';
 
 export default function App() {
+  const { currency, setCurrency, rates } = useCurrency();
   const [deck, setDeck] = useState<DeckState>(() => {
     const saved = localStorage.getItem('mtg_commander_deck');
     if (saved) {
@@ -83,10 +86,12 @@ export default function App() {
   const [latestRecommendations, setLatestRecommendations] = useState<CardRecommendation[]>([]);
   const [edhrecData, setEdhrecData] = useState<EdhrecCommanderData | undefined>(undefined);
   const [isRethinking, setIsRethinking] = useState(false);
+  const [isChatBusy, setIsChatBusy] = useState(false);
   const [hasAnalyzed, setHasAnalyzed] = useState(false);
   const [reasonIfEmpty, setReasonIfEmpty] = useState<string | undefined>(undefined);
   const [errorDetails, setErrorDetails] = useState<string | undefined>(undefined);
   const [recentlyAddedCardIds, setRecentlyAddedCardIds] = useState<Set<string>>(new Set());
+  const [deckImportVersion, setDeckImportVersion] = useState(0);
   const sampleInitRef = useRef(false);
 
   // Hover state for floating Scryfall card preview
@@ -211,18 +216,22 @@ export default function App() {
     newCards: DeckCard[],
     objective?: string
   ) => {
+    const trimmedObjective = objective?.trim() || '';
     setDeck((prev) => ({
       ...prev,
-      commander: newCommander || prev.commander,
-      name: newCommander ? `${newCommander.name} EDH` : prev.name,
+      commander: newCommander,
+      partnerCommander: null,
+      name: newCommander ? `${newCommander.name} EDH` : 'Mi Mazo Commander EDH',
       cards: newCards,
-      objective: objective || prev.objective
+      objective: trimmedObjective
     }));
     setLatestRecommendations([]);
     setEdhrecData(undefined);
     setHasAnalyzed(false);
     setReasonIfEmpty(undefined);
     setErrorDetails(undefined);
+    setRecentlyAddedCardIds(new Set());
+    setDeckImportVersion((v) => v + 1);
   };
 
   const handleAddCard = (newCard: DeckCard) => {
@@ -366,7 +375,7 @@ export default function App() {
 
   // Trigger recommendation generation or rethink from the RecommendationsTab
   const handleForceRethink = async (overrideDeckState?: DeckState, themeSlug?: string) => {
-    if (isRethinking) return;
+    if (isRethinking || isChatBusy) return;
     setIsRethinking(true);
     const activeDeck = overrideDeckState || deck;
 
@@ -383,7 +392,8 @@ export default function App() {
         conversationHistory: [],
         forceRethink: isRethinkRequest,
         excludedCardNames: isRethinkRequest ? existingNames : undefined,
-        themeSlug
+        themeSlug,
+        source: 'recommendations'
       });
       setLatestRecommendations(res.recommendations);
       setReasonIfEmpty(res.reasonIfEmpty);
@@ -409,8 +419,7 @@ export default function App() {
     }
   };
 
-  // Re-evaluate budget compliance immediately on slider change and debounce fresh AI call only if already analyzed
-  const budgetDebounceRef = useRef<number | null>(null);
+  // Re-evaluate budget compliance locally on slider change (no automatic AI call to save quota)
   const handleBudgetChange = (updated: BudgetConstraint) => {
     const updatedDeck: DeckState = {
       ...deck,
@@ -440,15 +449,6 @@ export default function App() {
           ? reevaluated.filter((r) => r.budgetCompliant !== false)
           : reevaluated;
       });
-    }
-
-    if (hasAnalyzed) {
-      if (budgetDebounceRef.current) {
-        window.clearTimeout(budgetDebounceRef.current);
-      }
-      budgetDebounceRef.current = window.setTimeout(() => {
-        handleForceRethink(updatedDeck);
-      }, 1500);
     }
   };
 
@@ -524,6 +524,27 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Currency Selector: USD / EUR / COP */}
+            <div
+              className="flex items-center bg-[#0b0d14] p-0.5 rounded-lg border border-mtg-border text-[11px] font-mono"
+              title={`Moneda de visualización | 1 USD ≈ €${rates.EUR.toFixed(2)} EUR / $${Math.round(rates.COP).toLocaleString('es-CO')} COP${rates.isLive ? ' (en vivo)' : ' (aprox.)'}`}
+            >
+              {(['USD', 'EUR', 'COP'] as CurrencyCode[]).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setCurrency(code)}
+                  className={`px-2 py-1 rounded-md font-bold transition ${
+                    currency === code
+                      ? 'bg-amber-500 text-slate-950 shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+
             <button
               onClick={() => setIsAutoBalanceModalOpen(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-bold transition"
@@ -723,7 +744,7 @@ export default function App() {
                 onCardHover={handleCardHover}
                 onCardLeave={handleCardLeave}
                 onForceRethink={(themeSlug) => handleForceRethink(undefined, themeSlug)}
-                isRethinking={isRethinking}
+                isRethinking={isRethinking || isChatBusy}
                 hasAnalyzed={hasAnalyzed}
                 reasonIfEmpty={reasonIfEmpty}
                 errorDetails={errorDetails}
@@ -747,6 +768,7 @@ export default function App() {
         {/* Right Column: Interactive AI Agent Chat Drawer */}
         <div className="w-full lg:w-[420px] flex-shrink-0 h-[680px] sticky top-20">
           <AgentChatDrawer
+            key={deckImportVersion}
             deckState={deck}
             onSelectCardPreview={setPreviewCard}
             onCardHover={handleCardHover}
@@ -762,6 +784,8 @@ export default function App() {
               setHasAnalyzed(true);
             }}
             onSetObjective={(obj) => setDeck((prev) => ({ ...prev, objective: obj }))}
+            isExternalBusy={isRethinking}
+            onBusyChange={setIsChatBusy}
           />
         </div>
       </main>
@@ -795,6 +819,8 @@ export default function App() {
       />
 
       <CardModal card={previewCard} onClose={() => setPreviewCard(null)} />
+
+      {import.meta.env.DEV && <AgentDevDebugPanel />}
     </div>
   );
 }

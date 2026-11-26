@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { ScryfallCard } from '../types';
 import { getCardImageUrl, fetchCardByName } from '../services/scryfallService';
-import { Loader2, DollarSign } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
+import { useCurrency } from '../contexts/CurrencyContext';
 
 export interface HoverPreviewState {
   card?: ScryfallCard | null;
@@ -16,6 +17,7 @@ interface CardHoverPreviewProps {
 }
 
 export const CardHoverPreview: React.FC<CardHoverPreviewProps> = ({ hoverState }) => {
+  const { formatCardPrice } = useCurrency();
   const [loadedCard, setLoadedCard] = useState<ScryfallCard | null>(hoverState.card || null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -86,10 +88,9 @@ export const CardHoverPreview: React.FC<CardHoverPreviewProps> = ({ hoverState }
               className="w-full h-auto object-cover rounded-xl shadow-inner block"
               loading="eager"
             />
-            {loadedCard?.prices?.usd && (
-              <div className="absolute bottom-2 right-2 bg-black/85 backdrop-blur-md border border-emerald-500/60 px-2 py-0.5 rounded-md text-[11px] font-bold text-emerald-300 flex items-center gap-0.5 shadow-lg">
-                <DollarSign className="w-3 h-3 text-emerald-400" />
-                <span>{loadedCard.prices.usd} USD</span>
+            {formatCardPrice(loadedCard, { showCode: true }) && (
+              <div className="absolute bottom-2 right-2 bg-black/85 backdrop-blur-md border border-emerald-500/60 px-2 py-0.5 rounded-md text-[11px] font-bold text-emerald-300 font-mono flex items-center gap-0.5 shadow-lg">
+                <span>{formatCardPrice(loadedCard, { showCode: true })}</span>
               </div>
             )}
           </div>

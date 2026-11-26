@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { DeckCard, ScryfallCard, ManaColor } from '../types';
 import { autoBalanceDeckLands, LandBalanceResult } from '../services/manaBalancerService';
+import { useCurrency } from '../contexts/CurrencyContext';
 
 interface AutoBalanceLandsModalProps {
   isOpen: boolean;
@@ -36,6 +37,7 @@ export const AutoBalanceLandsModal: React.FC<AutoBalanceLandsModalProps> = ({
   onCardHover,
   onCardLeave
 }) => {
+  const { formatCardPrice } = useCurrency();
   const [targetCount, setTargetCount] = useState<number>(37);
   const [preserveUtility, setPreserveUtility] = useState<boolean>(true);
   const [isCalculating, setIsCalculating] = useState<boolean>(true);
@@ -220,10 +222,9 @@ export const AutoBalanceLandsModal: React.FC<AutoBalanceLandsModalProps> = ({
                           <span className="font-mono text-[11px] text-slate-500 w-3">{land.quantity}x</span>
                           <span className="truncate text-slate-200 font-medium hover:text-amber-300">{land.name}</span>
                         </div>
-                        {land.scryfallData?.prices?.usd && (
+                        {formatCardPrice(land.scryfallData) && (
                           <span className="text-[10px] text-emerald-400 font-mono flex items-center">
-                            <DollarSign className="w-2.5 h-2.5" />
-                            {land.scryfallData.prices.usd}
+                            {formatCardPrice(land.scryfallData)}
                           </span>
                         )}
                       </div>
