@@ -1,7 +1,7 @@
 import React from 'react';
 import { Sliders } from 'lucide-react';
 import { BudgetConstraint } from '../types';
-import { useCurrency } from '../contexts/CurrencyContext';
+import { CurrencyCode, useCurrency } from '../contexts/CurrencyContext';
 
 interface BudgetControlPanelProps {
   constraint: BudgetConstraint;
@@ -9,17 +9,50 @@ interface BudgetControlPanelProps {
   currentTotalDeckPrice: number;
 }
 
+interface CurrencyBudgetConfig {
+  perCard: { min: number; max: number; step: number; presets: number[] };
+  totalDeck: { min: number; max: number; step: number; presets: number[] };
+}
+
+const CURRENCY_BUDGET_CONFIG: Record<CurrencyCode, CurrencyBudgetConfig> = {
+  USD: {
+    perCard: { min: 0.25, max: 15, step: 0.25, presets: [0.5, 1, 2.5, 5, 10] },
+    totalDeck: { min: 20, max: 500, step: 5, presets: [30, 50, 75, 100, 200] }
+  },
+  EUR: {
+    perCard: { min: 0.25, max: 15, step: 0.25, presets: [0.5, 1, 2, 5, 10] },
+    totalDeck: { min: 20, max: 500, step: 5, presets: [25, 50, 75, 100, 200] }
+  },
+  COP: {
+    perCard: { min: 1000, max: 60000, step: 1000, presets: [2000, 5000, 10000, 20000, 50000] },
+    totalDeck: {
+      min: 50000,
+      max: 2000000,
+      step: 25000,
+      presets: [100000, 200000, 300000, 500000, 800000]
+    }
+  }
+};
+
 export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
   constraint,
   onChange,
   currentTotalDeckPrice
 }) => {
-  const { currency, formatUsdAmount } = useCurrency();
+  const { currency, rates, formatAmountInCurrency } = useCurrency();
   const isPerCard = constraint.mode === 'per_card';
+  const rate = rates[currency];
+  const cfg = isPerCard
+    ? CURRENCY_BUDGET_CONFIG[currency].perCard
+    : CURRENCY_BUDGET_CONFIG[currency].totalDeck;
 
-  // Preset quick buttons
-  const perCardPresets = [0.50, 1.00, 2.50, 5.00, 10.00];
-  const totalDeckPresets = [30, 50, 75, 100, 200];
+  // Convert stored USD limit to active currency and snap to slider step for clean display
+  const rawLimitInCurrency = (isPerCard ? constraint.maxPerCardUsd : constraint.maxTotalDeckUsd) * rate;
+  const snappedLimitInCurrency =
+    currency === 'COP'
+      ? Math.round(rawLimitInCurrency / cfg.step) * cfg.step
+      : Number((Math.round(rawLimitInCurrency / cfg.step) * cfg.step).toFixed(2));
+  const clampedSliderValue = Math.min(cfg.max, Math.max(cfg.min, snappedLimitInCurrency));
 
   const handleModeToggle = (mode: 'per_card' | 'total_deck') => {
     onChange({
@@ -28,30 +61,26 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
     });
   };
 
-  const handlePerCardSlider = (e: React.ChangeEvent<HTMLInputElement>) => {
-    onChange({
-      ...constraint,
-      maxPerCardUsd: parseFloat(e.target.value)
-    });
-  };
-
-  const handleTotalDeckSlider = (e: React.ChangeEvent<HTMLInputElement>) => {
-    onChange({
-      ...constraint,
-      maxTotalDeckUsd: parseInt(e.target.value, 10)
-    });
-  };
-
-  const handlePresetSelect = (val: number) => {
+  const applyCurrencyLimit = (amountInCurrency: number) => {
+    const usdEquivalent = Number((amountInCurrency / rate).toFixed(4));
     if (isPerCard) {
-      onChange({ ...constraint, maxPerCardUsd: val });
+      onChange({ ...constraint, maxPerCardUsd: usdEquivalent });
     } else {
-      onChange({ ...constraint, maxTotalDeckUsd: val });
+      onChange({ ...constraint, maxTotalDeckUsd: usdEquivalent });
     }
   };
 
-  const isOverTotalBudget = !isPerCard && currentTotalDeckPrice > constraint.maxTotalDeckUsd;
-  const budgetDifference = Math.abs(constraint.maxTotalDeckUsd - currentTotalDeckPrice);
+  const handleSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    applyCurrencyLimit(parseFloat(e.target.value));
+  };
+
+  const handlePresetSelect = (presetInCurrency: number) => {
+    applyCurrencyLimit(presetInCurrency);
+  };
+
+  const totalDeckLimitInCurrency = constraint.maxTotalDeckUsd * rate;
+  const isOverTotalBudget = !isPerCard && currentTotalDeckPrice > totalDeckLimitInCurrency;
+  const budgetDifference = Math.abs(totalDeckLimitInCurrency - currentTotalDeckPrice);
 
   return (
     <div className="bg-[#141724] border border-amber-500/30 rounded-xl p-4 shadow-lg space-y-4">
@@ -111,51 +140,40 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
               {isPerCard ? 'Precio Máximo por Carta Sugerida:' : 'Límite Máximo del Mazo Completo:'}
             </span>
             <span className="text-base font-extrabold text-amber-300 font-mono flex items-center">
-              {formatUsdAmount(isPerCard ? constraint.maxPerCardUsd : constraint.maxTotalDeckUsd, {
-                showCode: true
-              })}
+              {formatAmountInCurrency(snappedLimitInCurrency, currency, { showCode: true })}
             </span>
           </div>
 
-          {isPerCard ? (
-            <input
-              type="range"
-              min="0.25"
-              max="15.00"
-              step="0.25"
-              value={constraint.maxPerCardUsd}
-              onChange={handlePerCardSlider}
-              className="w-full accent-amber-500 h-2 bg-slate-800 rounded-lg cursor-pointer"
-            />
-          ) : (
-            <input
-              type="range"
-              min="20"
-              max="500"
-              step="5"
-              value={constraint.maxTotalDeckUsd}
-              onChange={handleTotalDeckSlider}
-              className="w-full accent-amber-500 h-2 bg-slate-800 rounded-lg cursor-pointer"
-            />
-          )}
+          <input
+            type="range"
+            min={cfg.min}
+            max={cfg.max}
+            step={cfg.step}
+            value={clampedSliderValue}
+            onChange={handleSliderChange}
+            className="w-full accent-amber-500 h-2 bg-slate-800 rounded-lg cursor-pointer"
+          />
 
-          {/* Preset Buttons */}
-          <div className="flex items-center gap-1.5 pt-1">
+          {/* Preset Buttons (native rounded values per currency) */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
             <span className="text-[10px] text-slate-500 font-medium mr-1">Rápidos:</span>
-            {(isPerCard ? perCardPresets : totalDeckPresets).map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => handlePresetSelect(preset)}
-                className={`text-[10px] px-2 py-0.5 rounded border transition font-mono ${
-                  (isPerCard ? constraint.maxPerCardUsd === preset : constraint.maxTotalDeckUsd === preset)
-                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 font-bold'
-                    : 'bg-slate-800/60 text-slate-400 border-slate-700 hover:text-slate-200'
-                }`}
-              >
-                {formatUsdAmount(preset)}
-              </button>
-            ))}
+            {cfg.presets.map((preset) => {
+              const isSelected = Math.abs(snappedLimitInCurrency - preset) < cfg.step / 2;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handlePresetSelect(preset)}
+                  className={`text-[10px] px-2 py-0.5 rounded border transition font-mono ${
+                    isSelected
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 font-bold'
+                      : 'bg-slate-800/60 text-slate-400 border-slate-700 hover:text-slate-200'
+                  }`}
+                >
+                  {formatAmountInCurrency(preset, currency)}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -164,7 +182,7 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-slate-400">Coste actual mazo:</span>
             <span className="font-mono font-bold text-slate-200">
-              {formatUsdAmount(currentTotalDeckPrice, { showCode: true })}
+              {formatAmountInCurrency(currentTotalDeckPrice, currency, { showCode: true })}
             </span>
           </div>
 
@@ -179,8 +197,8 @@ export const BudgetControlPanel: React.FC<BudgetControlPanelProps> = ({
                 }`}
               >
                 {isOverTotalBudget
-                  ? `+${formatUsdAmount(budgetDifference)}`
-                  : formatUsdAmount(budgetDifference)}
+                  ? `+${formatAmountInCurrency(budgetDifference, currency)}`
+                  : formatAmountInCurrency(budgetDifference, currency)}
               </span>
             </div>
           )}

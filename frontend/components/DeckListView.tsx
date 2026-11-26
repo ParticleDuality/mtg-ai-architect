@@ -129,7 +129,7 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
   onChangeViewMode,
   recentlyAddedCardIds = new Set()
 }) => {
-  const { formatCardPrice, formatUsdAmount } = useCurrency();
+  const { currency, formatCardPrice, getDeckTotalInCurrency, formatAmountInCurrency } = useCurrency();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTag, setActiveTag] = useState<QuickTagOption | null>(null);
   const [tagResults, setTagResults] = useState<ScryfallCard[]>([]);
@@ -144,10 +144,7 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
   const mainboardCount = mainboardCards.reduce((acc, c) => acc + c.quantity, 0);
   const sideboardCount = sideboardCards.reduce((acc, c) => acc + c.quantity, 0);
 
-  const totalPrice = mainboardCards.reduce((acc, c) => {
-    const price = parseFloat(c.scryfallData?.prices?.usd || '0');
-    return acc + (isNaN(price) ? 0 : price * c.quantity);
-  }, 0);
+  const totalPriceInCurrency = getDeckTotalInCurrency(mainboardCards, currency);
 
   const categories: Array<DeckCard['category']> = [
     'Creature',
@@ -452,7 +449,7 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
               Lista del Mazo
             </h3>
             <span className="text-xs bg-slate-800 text-amber-400 px-2 py-0.5 rounded font-mono">
-              {formatUsdAmount(totalPrice, { showCode: true })}
+              {formatAmountInCurrency(totalPriceInCurrency, currency, { showCode: true })}
             </span>
             <span className={`text-xs px-2 py-0.5 rounded font-mono font-bold ${
               mainboardCount === 100 

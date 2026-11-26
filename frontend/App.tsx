@@ -39,7 +39,7 @@ import { AgentDevDebugPanel } from './components/AgentDevDebugPanel';
 import { CurrencyCode, useCurrency } from './contexts/CurrencyContext';
 
 export default function App() {
-  const { currency, setCurrency, rates } = useCurrency();
+  const { currency, setCurrency, rates, getDeckTotalInCurrency } = useCurrency();
   const [deck, setDeck] = useState<DeckState>(() => {
     const saved = localStorage.getItem('mtg_commander_deck');
     if (saved) {
@@ -134,11 +134,9 @@ export default function App() {
   const isDeckOverLimit = totalMainboardCards > 100;
   const excessCards = totalMainboardCards - 100;
 
-  // Calculate real-time mainboard deck cost from Scryfall prices
-  const currentTotalDeckPrice = mainboardCards.reduce((acc, c) => {
-    const p = parseFloat(c.scryfallData?.prices?.usd || '0');
-    return acc + (isNaN(p) ? 0 : p * c.quantity);
-  }, 0);
+  // Calculate real-time mainboard deck cost in USD (for agent/budget math) and in active currency (for UI)
+  const currentTotalDeckPriceUsd = getDeckTotalInCurrency(mainboardCards, 'USD');
+  const currentTotalDeckPriceInCurrency = getDeckTotalInCurrency(mainboardCards, currency);
 
   // Set default sample deck if empty on first visit (StrictMode-safe with ref, zero AbortController)
   useEffect(() => {
@@ -428,7 +426,7 @@ export default function App() {
     setDeck(updatedDeck);
 
     const cardsNeeded = Math.max(1, 100 - totalMainboardCards);
-    const remainingTotal = Math.max(0, updated.maxTotalDeckUsd - currentTotalDeckPrice);
+    const remainingTotal = Math.max(0, updated.maxTotalDeckUsd - currentTotalDeckPriceUsd);
     const effectiveCeiling =
       updated.mode === 'per_card'
         ? updated.maxPerCardUsd
@@ -669,7 +667,7 @@ export default function App() {
           <BudgetControlPanel
             constraint={deck.budgetConstraint}
             onChange={handleBudgetChange}
-            currentTotalDeckPrice={currentTotalDeckPrice}
+            currentTotalDeckPrice={currentTotalDeckPriceInCurrency}
           />
 
           {/* Navigation Tabs */}

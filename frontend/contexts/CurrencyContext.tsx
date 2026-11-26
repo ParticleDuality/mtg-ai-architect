@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { ScryfallCard } from '../types';
+import { DeckCard, ScryfallCard } from '../types';
 
 export type CurrencyCode = 'USD' | 'EUR' | 'COP';
 
@@ -32,6 +32,7 @@ interface CurrencyContextValue {
     options?: { showCode?: boolean; fallbackText?: string }
   ) => string | null;
   getCardPriceInCurrency: (card?: ScryfallCard | null, targetCurrency?: CurrencyCode) => number | null;
+  getDeckTotalInCurrency: (cards: DeckCard[], targetCurrency?: CurrencyCode) => number;
   formatAmountInCurrency: (
     amount: number,
     targetCurrency: CurrencyCode,
@@ -162,22 +163,34 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     ): number | null => {
       if (!card?.prices) return null;
       const usd = card.prices.usd ? parseFloat(card.prices.usd) : NaN;
+      const usdFoil = card.prices.usd_foil ? parseFloat(card.prices.usd_foil) : NaN;
       const eur = card.prices.eur ? parseFloat(card.prices.eur) : NaN;
+      const effectiveUsd = !isNaN(usd) ? usd : !isNaN(usdFoil) ? usdFoil : NaN;
 
       if (targetCurrency === 'USD') {
-        if (!isNaN(usd)) return usd;
+        if (!isNaN(effectiveUsd)) return effectiveUsd;
         if (!isNaN(eur)) return eur / rates.EUR;
         return null;
       }
       if (targetCurrency === 'EUR') {
         if (!isNaN(eur)) return eur;
-        if (!isNaN(usd)) return usd * rates.EUR;
+        if (!isNaN(effectiveUsd)) return effectiveUsd * rates.EUR;
         return null;
       }
       // COP
-      if (!isNaN(usd)) return usd * rates.COP;
+      if (!isNaN(effectiveUsd)) return effectiveUsd * rates.COP;
       if (!isNaN(eur)) return (eur / rates.EUR) * rates.COP;
       return null;
+    };
+
+    const getDeckTotalInCurrency = (
+      cards: DeckCard[],
+      targetCurrency: CurrencyCode = currency
+    ): number => {
+      return cards.reduce((acc, c) => {
+        const unit = getCardPriceInCurrency(c.scryfallData, targetCurrency);
+        return acc + (unit !== null && !isNaN(unit) ? unit * c.quantity : 0);
+      }, 0);
     };
 
     const formatCardPrice = (
@@ -198,6 +211,7 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       formatUsdAmount,
       formatCardPrice,
       getCardPriceInCurrency,
+      getDeckTotalInCurrency,
       formatAmountInCurrency
     };
   }, [currency, rates]);
