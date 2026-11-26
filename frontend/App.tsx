@@ -7,7 +7,8 @@ import {
   Plus,
   Crown,
   Share2,
-  Compass
+  Compass,
+  HelpCircle
 } from 'lucide-react';
 import {
   DeckState,
@@ -36,6 +37,7 @@ import { CardHoverPreview, HoverPreviewState } from './components/CardHoverPrevi
 import { BudgetControlPanel } from './components/BudgetControlPanel';
 import { AgentDevDebugPanel } from './components/AgentDevDebugPanel';
 import { CurrencyCode, useCurrency } from './contexts/CurrencyContext';
+import { hasCompletedCommanderTour, startCommanderTour } from './services/productTourService';
 
 const DeckAnalyticsPanel = lazy(() =>
   import('./components/DeckAnalyticsPanel').then((m) => ({ default: m.DeckAnalyticsPanel }))
@@ -96,6 +98,29 @@ export default function App() {
   const [recentlyAddedCardIds, setRecentlyAddedCardIds] = useState<Set<string>>(new Set());
   const [deckImportVersion, setDeckImportVersion] = useState(0);
   const sampleInitRef = useRef(false);
+  const tourAutoStartedRef = useRef(false);
+
+  const handleStartTour = () => {
+    setActiveTab('deck');
+    window.setTimeout(() => {
+      startCommanderTour({
+        onPrepareDeckTab: () => setActiveTab('deck')
+      });
+    }, 80);
+  };
+
+  // Auto-run interactive product tour only on the user's first visit
+  useEffect(() => {
+    if (tourAutoStartedRef.current || hasCompletedCommanderTour()) return;
+    tourAutoStartedRef.current = true;
+
+    const timer = window.setTimeout(() => {
+      handleStartTour();
+    }, 650);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Hover state for floating Scryfall card preview
   const [hoverState, setHoverState] = useState<HoverPreviewState>({
@@ -551,6 +576,17 @@ export default function App() {
             </div>
 
             <button
+              type="button"
+              onClick={handleStartTour}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800/80 hover:bg-slate-700 text-amber-300 border border-slate-700 hover:border-amber-500/40 rounded-lg text-xs font-semibold transition"
+              title="Iniciar recorrido guiado por Commander Architect"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden md:inline">Tour guiado</span>
+            </button>
+
+            <button
+              data-tour="auto-balance-lands"
               onClick={() => setIsAutoBalanceModalOpen(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-bold transition"
             >
@@ -568,6 +604,7 @@ export default function App() {
             </button>
 
             <button
+              data-tour="import-deck"
               onClick={() => setIsImportModalOpen(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition"
             >
@@ -583,7 +620,10 @@ export default function App() {
         {/* Left Column: Deck Info, Commander Banner, Budget Slider, Navigation, Tabs */}
         <div className="flex-1 space-y-5 min-w-0">
           {/* Commander Card Banner */}
-          <div className="bg-gradient-to-r from-[#171a28] via-[#141724] to-[#12141f] border border-mtg-border rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col sm:flex-row items-center sm:items-start gap-4">
+          <div
+            data-tour="deck-workspace"
+            className="bg-gradient-to-r from-[#171a28] via-[#141724] to-[#12141f] border border-mtg-border rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col sm:flex-row items-center sm:items-start gap-4"
+          >
             {deck.commander ? (
               <img
                 src={getCardImageUrl(deck.commander)}
@@ -692,6 +732,7 @@ export default function App() {
             </button>
 
             <button
+              data-tour="recommendations-tab"
               onClick={() => setActiveTab('recommendations')}
               className={`flex items-center gap-1.5 pb-2.5 px-3 border-b-2 transition ${
                 activeTab === 'recommendations'
@@ -779,7 +820,7 @@ export default function App() {
         </div>
 
         {/* Right Column: Interactive AI Agent Chat Drawer */}
-        <div className="w-full lg:w-[420px] flex-shrink-0 h-[680px] sticky top-20">
+        <div data-tour="agent-chat" className="w-full lg:w-[420px] flex-shrink-0 h-[680px] sticky top-20">
           <AgentChatDrawer
             key={deckImportVersion}
             deckState={deck}
