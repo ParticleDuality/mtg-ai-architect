@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import {
   Sparkles,
   Upload,
@@ -25,7 +25,6 @@ import {
   parseCategoryFromType
 } from './services/scryfallService';
 import { askCommanderAgent } from './services/geminiAgentService';
-import { DeckAnalyticsPanel } from './components/DeckAnalyticsPanel';
 import { DeckListView } from './components/DeckListView';
 import { DeckImportModal } from './components/DeckImportModal';
 import { DeckExportModal } from './components/DeckExportModal';
@@ -37,6 +36,10 @@ import { CardHoverPreview, HoverPreviewState } from './components/CardHoverPrevi
 import { BudgetControlPanel } from './components/BudgetControlPanel';
 import { AgentDevDebugPanel } from './components/AgentDevDebugPanel';
 import { CurrencyCode, useCurrency } from './contexts/CurrencyContext';
+
+const DeckAnalyticsPanel = lazy(() =>
+  import('./components/DeckAnalyticsPanel').then((m) => ({ default: m.DeckAnalyticsPanel }))
+);
 
 export default function App() {
   const { currency, setCurrency, rates, getDeckTotalInCurrency } = useCurrency();
@@ -122,7 +125,11 @@ export default function App() {
   };
 
   useEffect(() => {
-    localStorage.setItem('mtg_commander_deck', JSON.stringify(deck));
+    try {
+      localStorage.setItem('mtg_commander_deck', JSON.stringify(deck));
+    } catch {
+      // Ignore storage quota / private-mode errors
+    }
   }, [deck]);
 
   // Mainboard vs Sideboard counts
@@ -751,14 +758,22 @@ export default function App() {
             )}
 
             {activeTab === 'analytics' && (
-              <DeckAnalyticsPanel
-                cards={deck.cards}
-                commander={deck.commander}
-                onPreviewCard={setPreviewCard}
-                onCardHover={handleCardHover}
-                onCardLeave={handleCardLeave}
-                onOpenAutoBalanceLands={() => setIsAutoBalanceModalOpen(true)}
-              />
+              <Suspense
+                fallback={
+                  <div className="py-12 text-center text-xs text-slate-400">
+                    Cargando analíticas y curva de maná...
+                  </div>
+                }
+              >
+                <DeckAnalyticsPanel
+                  cards={deck.cards}
+                  commander={deck.commander}
+                  onPreviewCard={setPreviewCard}
+                  onCardHover={handleCardHover}
+                  onCardLeave={handleCardLeave}
+                  onOpenAutoBalanceLands={() => setIsAutoBalanceModalOpen(true)}
+                />
+              </Suspense>
             )}
           </div>
         </div>
