@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Sparkles,
   Check,
@@ -21,6 +21,12 @@ import {
 } from '../types';
 import { getCardImageUrl, fetchCardByName } from '../services/scryfallService';
 import { useCurrency } from '../contexts/CurrencyContext';
+import {
+  getQuotaStatus,
+  QuotaStatus,
+  refreshQuotaStatus,
+  subscribeQuotaStatus
+} from '../services/quotaService';
 
 interface RecommendationsTabProps {
   recommendations: CardRecommendation[];
@@ -56,6 +62,12 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
   edhrecData
 }) => {
   const { formatCardPrice, formatUsdAmount } = useCurrency();
+  const [quota, setQuota] = useState<QuotaStatus>(() => getQuotaStatus());
+
+  useEffect(() => {
+    refreshQuotaStatus();
+    return subscribeQuotaStatus(() => setQuota(getQuotaStatus()));
+  }, []);
 
   const handleInspectCard = async (rec: CardRecommendation) => {
     if (rec.scryfallData) {
@@ -101,7 +113,21 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {quota.loaded && (
+            <span
+              className={`text-[11px] font-mono font-semibold px-2.5 py-1 rounded-lg border ${
+                quota.remaining === 0
+                  ? 'bg-rose-950/60 border-rose-700/60 text-rose-300'
+                  : quota.remaining <= 3
+                    ? 'bg-amber-950/60 border-amber-700/60 text-amber-300'
+                    : 'bg-emerald-950/50 border-emerald-800/50 text-emerald-300'
+              }`}
+              title="Consultas IA restantes hoy (las respuestas en caché no consumen cuota)"
+            >
+              {quota.remaining}/{quota.limit} IA hoy
+            </span>
+          )}
           {onForceRethink && (
             <button
               onClick={() => onForceRethink()}

@@ -742,6 +742,7 @@ Sugerencia: [pregunta breve en español]`.trim();
   // Step 2: Call Gemini API (isolated try/catch for [Fallo en Gemini])
   let geminiMarkdownText: string | null = null;
   let geminiErrorFormatted: string | null = null;
+  let quotaExceededMessage: string | null = null;
   let usageMetadata: AgentUsageMetadata | undefined = undefined;
 
   const geminiStart = performance.now();
@@ -796,10 +797,28 @@ Sugerencia: [pregunta breve en español]`.trim();
         throw sdkErr;
       }
     }
-  } catch (err) {
-    const gemErr = formatTaggedError('[Fallo en Gemini]', err);
-    geminiErrorFormatted = gemErr.formatted;
-    console.error(gemErr.formatted);
+  } catch (err: any) {
+    const status = err?.status ?? err?.statusCode ?? err?.code;
+    const rawMessage = String(err?.message || '');
+    if (status === 429 || rawMessage.includes('QUOTA_EXCEEDED')) {
+      let friendly =
+        'Has alcanzado el límite temporal de consultas al asistente IA. Mientras se renueva tu cuota, puedes seguir usando las recomendaciones gratuitas de EDHREC y Scryfall.';
+      try {
+        const jsonStart = rawMessage.indexOf('{');
+        if (jsonStart !== -1) {
+          const parsed = JSON.parse(rawMessage.slice(jsonStart));
+          if (parsed?.message) friendly = parsed.message;
+        }
+      } catch {
+        // Keep default friendly message
+      }
+      quotaExceededMessage = friendly;
+      geminiErrorFormatted = `[Cuota alcanzada (429)] ${friendly}`;
+    } else {
+      const gemErr = formatTaggedError('[Fallo en Gemini]', err);
+      geminiErrorFormatted = gemErr.formatted;
+      console.error(gemErr.formatted);
+    }
   }
   geminiMs = Math.round(performance.now() - geminiStart);
 
@@ -1024,10 +1043,11 @@ Sugerencia: [pregunta breve en español]`.trim();
     return result;
   }
 
-  // Gemini failed: report exact [Fallo en Gemini] + any [Fallo en Scryfall] with full error.stack
+  // Gemini failed (or quota limit reached): report cleanly and serve free EDHREC/Scryfall fallback
   const allDiagnostics = [geminiErrorFormatted, ...scryfallErrors]
     .filter(Boolean)
     .join('\n\n---\n\n');
+  const userVisibleError = quotaExceededMessage ? undefined : allDiagnostics;
 
   if (verifiedEdhrecCards.length > 0) {
     const edhrecFallbackRecs: CardRecommendation[] = verifiedEdhrecCards.slice(0, 6).map((v) => ({
@@ -1046,11 +1066,15 @@ Sugerencia: [pregunta breve en español]`.trim();
     emitDebug('fallback', 0, edhrecFallbackRecs.length, [], allDiagnostics);
 
     return {
-      agentResponseText: `No se pudo generar el análisis conversacional de Gemini, pero obtuve estas recomendaciones verificadas directamente de EDHREC y Scryfall para ${commanderDisplay}:`,
+      agentResponseText: quotaExceededMessage
+        ? `⏳ **Límite de cuota IA alcanzado:** ${quotaExceededMessage}\n\nMientras tanto, aquí tienes recomendaciones gratuitas verificadas directamente en **EDHREC + Scryfall** para ${commanderDisplay}:`
+        : `No se pudo generar el análisis conversacional de Gemini, pero obtuve estas recomendaciones verificadas directamente de EDHREC y Scryfall para ${commanderDisplay}:`,
       recommendations: edhrecFallbackRecs,
       edhrecData,
-      error: allDiagnostics,
-      suggestedPromptOptions: ['Reintentar análisis con Urza IA', 'Re-recomendar desde EDHREC']
+      error: userVisibleError,
+      suggestedPromptOptions: quotaExceededMessage
+        ? []
+        : ['Reintentar análisis con Urza IA', 'Re-recomendar desde EDHREC']
     };
   }
 
@@ -1069,23 +1093,28 @@ Sugerencia: [pregunta breve en español]`.trim();
     emitDebug('fallback', 0, scryfallFallbackRecs.length, [], allDiagnostics);
 
     return {
-      agentResponseText: `No se pudo completar la llamada a Gemini, pero consulté Scryfall directamente por popularidad EDHREC dentro de tus colores y presupuesto:`,
+      agentResponseText: quotaExceededMessage
+        ? `⏳ **Límite de cuota IA alcanzado:** ${quotaExceededMessage}\n\nMientras tanto, consulté **Scryfall** directamente por popularidad EDHREC dentro de tus colores y presupuesto:`
+        : `No se pudo completar la llamada a Gemini, pero consulté Scryfall directamente por popularidad EDHREC dentro de tus colores y presupuesto:`,
       recommendations: scryfallFallbackRecs,
       edhrecData,
-      error: allDiagnostics,
-      suggestedPromptOptions: ['Reintentar análisis con Urza IA']
+      error: userVisibleError,
+      suggestedPromptOptions: quotaExceededMessage ? [] : ['Reintentar análisis con Urza IA']
     };
   }
 
   emitDebug('error', 0, 0, [], allDiagnostics);
 
   return {
-    agentResponseText:
-      'No se pudo completar la consulta. Revisa el bloque de diagnóstico para ver qué servicio falló y la traza completa del error.',
+    agentResponseText: quotaExceededMessage
+      ? `⏳ **Límite de cuota IA alcanzado:** ${quotaExceededMessage}`
+      : 'No se pudo completar la consulta. Revisa el bloque de diagnóstico para ver qué servicio falló y la traza completa del error.',
     recommendations: [],
     edhrecData,
-    reasonIfEmpty: allDiagnostics,
-    error: allDiagnostics,
-    suggestedPromptOptions: ['Reintentar análisis del mazo', 'Buscar cartas económicas de rampa']
+    reasonIfEmpty: userVisibleError,
+    error: userVisibleError,
+    suggestedPromptOptions: quotaExceededMessage
+      ? []
+      : ['Reintentar análisis del mazo', 'Buscar cartas económicas de rampa']
   };
 }

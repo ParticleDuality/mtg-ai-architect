@@ -21,6 +21,12 @@ import {
 import { askCommanderAgent } from '../services/geminiAgentService';
 import { fetchCardByName, getCardImageUrl } from '../services/scryfallService';
 import { useCurrency } from '../contexts/CurrencyContext';
+import {
+  getQuotaStatus,
+  QuotaStatus,
+  refreshQuotaStatus,
+  subscribeQuotaStatus
+} from '../services/quotaService';
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -131,6 +137,7 @@ export const AgentChatDrawer: React.FC<AgentChatDrawerProps> = ({
   onBusyChange
 }) => {
   const { formatCardPrice } = useCurrency();
+  const [quota, setQuota] = useState<QuotaStatus>(() => getQuotaStatus());
   const [messages, setMessages] = useState<AgentChatMessage[]>([
     {
       id: 'welcome',
@@ -158,6 +165,11 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
   useEffect(() => {
     scrollToBottom();
   }, [messages, isLoading]);
+
+  useEffect(() => {
+    refreshQuotaStatus();
+    return subscribeQuotaStatus(() => setQuota(getQuotaStatus()));
+  }, []);
 
   const isBusy = isLoading || isExternalBusy;
 
@@ -280,11 +292,22 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
             <Bot className="w-5 h-5 text-slate-950" />
           </div>
           <div>
-            <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2">
+            <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2 flex-wrap">
               Urza EDH Architect
-              <span className="text-[10px] bg-blue-500/20 text-blue-300 border border-blue-500/30 px-1.5 py-0.5 rounded font-mono">
-                EDHREC + Scryfall
-              </span>
+              {quota.loaded && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded font-mono border ${
+                    quota.remaining === 0
+                      ? 'bg-rose-950/70 text-rose-300 border-rose-700/60'
+                      : quota.remaining <= 3
+                        ? 'bg-amber-950/70 text-amber-300 border-amber-700/60'
+                        : 'bg-emerald-950/60 text-emerald-300 border-emerald-800/50'
+                  }`}
+                  title="Consultas IA restantes hoy (las respuestas en caché y EDHREC/Scryfall no consumen cuota)"
+                >
+                  {quota.remaining}/{quota.limit} IA hoy
+                </span>
+              )}
             </h3>
             <p className="text-[11px] text-slate-400">
               Filtro: {deckState.commander ? deckState.commander.name : 'Sin comandante'} (

@@ -32,20 +32,172 @@ if (!PROXY_HEADER) {
 
 app.set('trust proxy', 1 /* number of proxies between user and server */);
 
-// IMPORTANT: Vertex AI Studio Rate Limiting
-// This rate limiting configuration protects your backend APIs from abuse.
-// Removing it exposes your service to DoS attacks and unexpected costs.
+const AI_MAX_PER_MIN = Math.max(1, parseInt(process?.env?.AI_MAX_PER_MIN || '3', 10));
+const AI_MAX_PER_DAY = Math.max(1, parseInt(process?.env?.AI_MAX_PER_DAY || '10', 10));
+const AI_GLOBAL_DAILY_LIMIT = Math.max(1, parseInt(process?.env?.AI_GLOBAL_DAILY_LIMIT || '60', 10));
+const AI_GLOBAL_DAILY_TOKENS = Math.max(1000, parseInt(process?.env?.AI_GLOBAL_DAILY_TOKENS || '150000', 10));
+
+// --- In-memory Quota Tracker (resets daily at 00:00 UTC) ---
+function getTodayUtcKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getNextUtcMidnightIso() {
+  const now = new Date();
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0));
+  return next.toISOString();
+}
+
+function getClientIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+let quotaDayKey = getTodayUtcKey();
+const ipDailyCounts = new Map();
+const ipMinuteTimestamps = new Map();
+let globalDailyCount = 0;
+let globalDailyTokens = 0;
+
+function resetDailyQuotaIfNeeded() {
+  const today = getTodayUtcKey();
+  if (today !== quotaDayKey) {
+    quotaDayKey = today;
+    ipDailyCounts.clear();
+    globalDailyCount = 0;
+    globalDailyTokens = 0;
+  }
+}
+
+function getQuotaSnapshotForIp(ip) {
+  resetDailyQuotaIfNeeded();
+  const usedToday = ipDailyCounts.get(ip) || 0;
+  const ipRemaining = Math.max(0, AI_MAX_PER_DAY - usedToday);
+  const globalRemaining = Math.max(0, AI_GLOBAL_DAILY_LIMIT - globalDailyCount);
+  const tokensExhausted = globalDailyTokens >= AI_GLOBAL_DAILY_TOKENS;
+  const effectiveRemaining = tokensExhausted ? 0 : Math.min(ipRemaining, globalRemaining);
+
+  return {
+    limit: AI_MAX_PER_DAY,
+    used: usedToday,
+    remaining: effectiveRemaining,
+    perMinuteLimit: AI_MAX_PER_MIN,
+    globalLimit: AI_GLOBAL_DAILY_LIMIT,
+    globalRemaining,
+    globalTokensUsed: globalDailyTokens,
+    globalTokensLimit: AI_GLOBAL_DAILY_TOKENS,
+    resetAt: getNextUtcMidnightIso()
+  };
+}
+
+function setQuotaHeaders(res, snapshot) {
+  res.setHeader('X-Quota-Limit', String(snapshot.limit));
+  res.setHeader('X-Quota-Remaining', String(snapshot.remaining));
+  res.setHeader('X-Quota-Reset', snapshot.resetAt);
+  res.setHeader('X-Quota-Global-Remaining', String(snapshot.globalRemaining));
+}
+
+function checkAndConsumeQuota(req, res) {
+  resetDailyQuotaIfNeeded();
+  const ip = getClientIp(req);
+  const now = Date.now();
+  const nextMidnightIso = getNextUtcMidnightIso();
+  const secondsToMidnight = Math.max(1, Math.ceil((new Date(nextMidnightIso).getTime() - now) / 1000));
+
+  // 1. Check global daily token kill-switch
+  if (globalDailyTokens >= AI_GLOBAL_DAILY_TOKENS) {
+    const snap = getQuotaSnapshotForIp(ip);
+    setQuotaHeaders(res, snap);
+    res.status(429).json({
+      error: 'QUOTA_EXCEEDED',
+      scope: 'daily_tokens',
+      message: 'Se alcanzó el límite diario global de tokens del asistente IA. Se restablecerá mañana (00:00 UTC). Mientras tanto puedes seguir usando las recomendaciones gratuitas de EDHREC y Scryfall.',
+      retryAfterSeconds: secondsToMidnight,
+      quota: snap
+    });
+    return null;
+  }
+
+  // 2. Check global daily request cap
+  if (globalDailyCount >= AI_GLOBAL_DAILY_LIMIT) {
+    const snap = getQuotaSnapshotForIp(ip);
+    setQuotaHeaders(res, snap);
+    res.status(429).json({
+      error: 'QUOTA_EXCEEDED',
+      scope: 'daily_global',
+      message: `Se alcanzó el límite diario global de ${AI_GLOBAL_DAILY_LIMIT} consultas al asistente IA. Se restablecerá mañana (00:00 UTC).`,
+      retryAfterSeconds: secondsToMidnight,
+      quota: snap
+    });
+    return null;
+  }
+
+  // 3. Check per-IP daily cap
+  const usedToday = ipDailyCounts.get(ip) || 0;
+  if (usedToday >= AI_MAX_PER_DAY) {
+    const snap = getQuotaSnapshotForIp(ip);
+    setQuotaHeaders(res, snap);
+    res.status(429).json({
+      error: 'QUOTA_EXCEEDED',
+      scope: 'daily_ip',
+      message: `Has alcanzado tu límite de ${AI_MAX_PER_DAY} consultas diarias al asistente IA. Tu cuota se renovará mañana (00:00 UTC).`,
+      retryAfterSeconds: secondsToMidnight,
+      quota: snap
+    });
+    return null;
+  }
+
+  // 4. Check per-IP per-minute burst cap
+  const recentTs = (ipMinuteTimestamps.get(ip) || []).filter((ts) => now - ts < 60_000);
+  if (recentTs.length >= AI_MAX_PER_MIN) {
+    const oldest = recentTs[0];
+    const retryAfterSeconds = Math.max(1, Math.ceil((60_000 - (now - oldest)) / 1000));
+    const snap = getQuotaSnapshotForIp(ip);
+    setQuotaHeaders(res, snap);
+    res.status(429).json({
+      error: 'QUOTA_EXCEEDED',
+      scope: 'minute',
+      message: `Demasiadas consultas seguidas (máximo ${AI_MAX_PER_MIN} por minuto). Espera ${retryAfterSeconds} segundos e intenta de nuevo.`,
+      retryAfterSeconds,
+      quota: snap
+    });
+    return null;
+  }
+
+  // Consume quota slot
+  recentTs.push(now);
+  ipMinuteTimestamps.set(ip, recentTs);
+  ipDailyCounts.set(ip, usedToday + 1);
+  globalDailyCount += 1;
+
+  const updatedSnap = getQuotaSnapshotForIp(ip);
+  setQuotaHeaders(res, updatedSnap);
+  return { ip, snapshot: updatedSnap };
+}
+
+// Lightweight endpoint for frontend to display current remaining quota
+app.get('/api-quota', (req, res) => {
+  const ip = getClientIp(req);
+  const snapshot = getQuotaSnapshotForIp(ip);
+  setQuotaHeaders(res, snapshot);
+  res.json(snapshot);
+});
+
+// IMPORTANT: Vertex AI Studio Rate Limiting (coarse safety net)
 const proxyLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // Set ratelimit window at 15min (in ms)
-    max: 100, // Limit each IP to 100 requests per window 
-    standardHeaders: true, // Return rate limit info in the "RateLimit-*" headers
-    legacyHeaders: false, // no "X-RateLimit-*" headers
+    windowMs: 15 * 60 * 1000,
+    max: Math.max(30, AI_MAX_PER_DAY * 3),
+    standardHeaders: true,
+    legacyHeaders: false,
     message: {
-      error: 'Too many requests',
-      message: 'You have exceed the request limit, please try again later.'
+      error: 'QUOTA_EXCEEDED',
+      scope: 'rate_limit',
+      message: 'Demasiadas peticiones desde tu conexión. Intenta de nuevo en unos minutos.'
     },
 });
-// Apply the rate limiter to the /api-proxy route before the main proxy logic
 app.use('/api-proxy', proxyLimiter);
 
 const API_CLIENT_MAP = [
@@ -354,6 +506,10 @@ app.post('/api-proxy', async (req, res) => {
     return res.status(403).send('Forbidden: Request must originate from the Vertex App shim.');
   }
 
+  // Enforce conservative per-minute, per-day, global, and token quotas
+  const quotaTicket = checkAndConsumeQuota(req, res);
+  if (!quotaTicket) return;
+
   const { originalUrl, headers, body } = req.body;
   if (!originalUrl) {
     return res.status(400).send('Bad Request: originalUrl is required.');
@@ -494,11 +650,15 @@ app.post('/api-proxy', async (req, res) => {
     } else {
       // Non-streaming response handling
       const data = await apiResponse.json();
+      const totalTokens = Number(data?.usageMetadata?.totalTokenCount || 0);
+      if (apiResponse.ok && totalTokens > 0) {
+        globalDailyTokens += totalTokens;
+      }
       if (IS_DEV) {
         const elapsedMs = Date.now() - upstreamStart;
         const usage = data?.usageMetadata;
         const usageInfo = usage
-          ? ` | tokens(in=${usage.promptTokenCount ?? '?'}, out=${usage.candidatesTokenCount ?? '?'}, think=${usage.thoughtsTokenCount ?? 0}, total=${usage.totalTokenCount ?? '?'})`
+          ? ` | tokens(in=${usage.promptTokenCount ?? '?'}, out=${usage.candidatesTokenCount ?? '?'}, think=${usage.thoughtsTokenCount ?? 0}, total=${usage.totalTokenCount ?? '?'}) | globalTokens=${globalDailyTokens}/${AI_GLOBAL_DAILY_TOKENS}`
           : '';
         console.log(
           `[Node Proxy][DEV] ${apiClient.name} (${extractedParams?.model}) -> HTTP ${apiResponse.status} in ${elapsedMs}ms${usageInfo}`

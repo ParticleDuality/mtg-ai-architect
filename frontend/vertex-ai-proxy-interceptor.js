@@ -121,6 +121,24 @@
         console.log('[Vertex AI Proxy Shim] Fetching from local Node.js backend: /api-proxy');
         const proxyResponse = await fetch('/api-proxy', proxyFetchOptions);
 
+        // Broadcast updated quota headers to the UI if present
+        const qLimit = proxyResponse.headers.get('x-quota-limit');
+        const qRemaining = proxyResponse.headers.get('x-quota-remaining');
+        const qReset = proxyResponse.headers.get('x-quota-reset');
+        const qGlobal = proxyResponse.headers.get('x-quota-global-remaining');
+        if (qLimit !== null && qRemaining !== null) {
+          window.dispatchEvent(
+            new CustomEvent('mtg-quota-update', {
+              detail: {
+                limit: parseInt(qLimit, 10),
+                remaining: parseInt(qRemaining, 10),
+                resetAt: qReset || undefined,
+                globalRemaining: qGlobal !== null ? parseInt(qGlobal, 10) : undefined
+              }
+            })
+          );
+        }
+
         if (proxyResponse.status === 401) {
             console.error('[Vertex Proxy Shim] Local Node.js backend returned 401. Authentication may be needed.');
             return proxyResponse; // Return the proxy's 401 response.
