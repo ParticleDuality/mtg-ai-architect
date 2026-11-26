@@ -11,9 +11,16 @@ import fetch from 'node-fetch';
 import rateLimit from 'express-rate-limit';
 
 const app = express();
-app.use(express.json({limit: process?.env?.API_PAYLOAD_MAX_SIZE || "7mb"}));
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+app.use(express.json({limit: process?.env?.API_PAYLOAD_MAX_SIZE || "1mb"}));
 
-const PORT = process?.env?.API_BACKEND_PORT || 5000;
+const PORT = process?.env?.PORT || process?.env?.API_BACKEND_PORT || 5000;
 const API_BACKEND_HOST = process?.env?.API_BACKEND_HOST || "127.0.0.1";
 const IS_DEV = process?.env?.NODE_ENV !== 'production';
 
@@ -270,8 +277,6 @@ const ALLOWED_UPSTREAM_HOSTS = new Set([
 ]);
 
 const ALLOWED_LINKED_RESOURCES = new Set();
-
-const WEB_SOCKET_BODY_POLICY = "live_bidi";
 
 const ALLOWED_GENERATE_CONTENT_ROOT_FIELDS = new Set(["contents", "generationConfig", "generation_config", "labels", "model", "safetySettings", "safety_settings", "systemInstruction", "system_instruction", "toolConfig", "tool_config", "tools"]);
 const ALLOWED_CONTENT_FIELDS = new Set(["parts", "role"]);
@@ -540,7 +545,9 @@ app.post('/api-proxy', async (req, res) => {
     }
   }
 
-  console.log(`[Node Proxy] Matched API client: ${apiClient.name}`);
+  if (IS_DEV) {
+    console.log(`[Node Proxy] Matched API client: ${apiClient.name}`);
+  }
   try {
     // 2. Get authenticated access token
     const accessToken = await getAccessToken(res);
@@ -567,7 +574,9 @@ app.post('/api-proxy', async (req, res) => {
       console.error(`[Node Proxy] Upstream host not allowed: ${parsedApiUrl.hostname}`);
       return res.status(400).json({ error: 'Upstream host not allowed.' });
     }
-    console.log(`[Node Proxy] Forwarding to Vertex API: ${apiUrl}`);
+    if (IS_DEV) {
+      console.log(`[Node Proxy] Forwarding to Vertex API: ${apiUrl}`);
+    }
 
     // 4. Prepare headers for the API call
     const apiHeaders = getRequestHeaders(accessToken);
