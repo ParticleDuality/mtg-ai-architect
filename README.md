@@ -51,3 +51,26 @@ To install dependencies and run your Google Cloud Vertex AI Studio App locally, 
 
 ```bash
 npm install && npm run dev
+```
+
+## Deploying to Google Cloud Run (Recommended)
+
+Cloud Run runs both the compiled frontend and the Express Vertex AI proxy in a single container, scales to zero when idle, and uses native Google Cloud IAM (no exported JSON keys or API keys).
+
+1. **Ensure Vertex AI and Cloud Run APIs are enabled** in your GCP project:
+   ```bash
+   gcloud services enable aiplatform.googleapis.com run.googleapis.com cloudbuild.googleapis.com
+   ```
+
+2. **Deploy directly from source** (replace `<PROJECT_ID>`, `<INVITE_CODE>`, and `<RANDOM_HEADER>`):
+   ```bash
+   gcloud run deploy mtg-commander-architect \
+     --source . \
+     --region us-central1 \
+     --allow-unauthenticated \
+     --max-instances 1 \
+     --min-instances 0 \
+     --memory 512Mi \
+     --set-env-vars "NODE_ENV=production,GOOGLE_CLOUD_PROJECT=<PROJECT_ID>,GOOGLE_CLOUD_LOCATION=global,PROXY_HEADER=flgLX4Qco7_1BjNgEQqlVEBiWHOt8jVa,INVITE_ACCESS_CODE=<INVITE_CODE>,AI_MAX_PER_MIN=3,AI_MAX_PER_DAY=10,AI_GLOBAL_DAILY_LIMIT=60,AI_GLOBAL_DAILY_TOKENS=150000"
+   ```
+   *(Make sure the Cloud Run service account has the **Vertex AI User** (`roles/aiplatform.user`) IAM role.)*

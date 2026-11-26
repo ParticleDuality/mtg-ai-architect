@@ -5,6 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import 'dotenv/config';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import express from 'express';
 import { GoogleAuth } from 'google-auth-library';
 import fetch from 'node-fetch';
@@ -21,8 +25,50 @@ app.use((_req, res, next) => {
 app.use(express.json({limit: process?.env?.API_PAYLOAD_MAX_SIZE || "1mb"}));
 
 const PORT = process?.env?.PORT || process?.env?.API_BACKEND_PORT || 5000;
-const API_BACKEND_HOST = process?.env?.API_BACKEND_HOST || "127.0.0.1";
 const IS_DEV = process?.env?.NODE_ENV !== 'production';
+const API_BACKEND_HOST = process?.env?.API_BACKEND_HOST || (IS_DEV ? "127.0.0.1" : "0.0.0.0");
+const INVITE_ACCESS_CODE = (process?.env?.INVITE_ACCESS_CODE || '').trim();
+
+function isValidInviteCode(candidate) {
+  if (!INVITE_ACCESS_CODE) return true;
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const expectedBuf = Buffer.from(INVITE_ACCESS_CODE, 'utf8');
+  const receivedBuf = Buffer.from(candidate.trim(), 'utf8');
+  if (expectedBuf.length !== receivedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, receivedBuf);
+}
+
+const authVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    valid: false,
+    message: 'Demasiados intentos. Espera unos minutos e intenta de nuevo.'
+  }
+});
+
+app.get('/api-auth/status', (req, res) => {
+  const required = Boolean(INVITE_ACCESS_CODE);
+  const valid = !required || isValidInviteCode(req.headers['x-invite-code']);
+  res.json({ required, valid });
+});
+
+app.post('/api-auth/verify', authVerifyLimiter, (req, res) => {
+  if (!INVITE_ACCESS_CODE) {
+    return res.json({ required: false, valid: true });
+  }
+  const code = typeof req.body?.code === 'string' ? req.body.code : '';
+  if (isValidInviteCode(code)) {
+    return res.json({ required: true, valid: true });
+  }
+  return res.status(401).json({
+    required: true,
+    valid: false,
+    message: 'Código de invitación incorrecto.'
+  });
+});
 
 const GOOGLE_CLOUD_LOCATION = process?.env?.GOOGLE_CLOUD_LOCATION;
 const GOOGLE_CLOUD_PROJECT = process?.env?.GOOGLE_CLOUD_PROJECT;
@@ -183,6 +229,9 @@ function checkAndConsumeQuota(req, res) {
 
 // Lightweight endpoint for frontend to display current remaining quota
 app.get('/api-quota', (req, res) => {
+  if (!isValidInviteCode(req.headers['x-invite-code'])) {
+    return res.status(401).json({ error: 'INVITE_REQUIRED', message: 'Código de invitación requerido.' });
+  }
   const ip = getClientIp(req);
   const snapshot = getQuotaSnapshotForIp(ip);
   setQuotaHeaders(res, snapshot);
@@ -507,6 +556,14 @@ app.post('/api-proxy', async (req, res) => {
     return res.status(403).send('Forbidden: Request must originate from the Vertex App shim.');
   }
 
+  // Enforce optional friend invite code when INVITE_ACCESS_CODE is configured
+  if (!isValidInviteCode(req.headers['x-invite-code'])) {
+    return res.status(401).json({
+      error: 'INVITE_REQUIRED',
+      message: 'Se requiere un código de invitación válido para usar el asistente IA.'
+    });
+  }
+
   // Enforce conservative per-minute, per-day, global, and token quotas
   const quotaTicket = checkAndConsumeQuota(req, res);
   if (!quotaTicket) return;
@@ -682,8 +739,40 @@ app.post('/api-proxy', async (req, res) => {
   }
 });
 
+// Cloud Run health check endpoint
+app.get('/healthz', (_req, res) => {
+  res.status(200).json({ status: 'ok' });
+});
+
+// Serve compiled frontend static assets in production (single-container deployment)
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const frontendDistDir = path.resolve(__dirname, '../frontend/dist');
+const frontendIndexHtml = path.join(frontendDistDir, 'index.html');
+
+if (!IS_DEV && fs.existsSync(frontendIndexHtml)) {
+  app.use(
+    express.static(frontendDistDir, {
+      maxAge: '1h',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('index.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      }
+    })
+  );
+
+  // SPA fallback for non-API GET routes
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && !req.path.startsWith('/api-') && req.path !== '/healthz') {
+      return res.sendFile(frontendIndexHtml);
+    }
+    return next();
+  });
+}
+
 app.listen(PORT, API_BACKEND_HOST, () => {
-  console.log(`Vertex AI Backend listening at http://localhost:${PORT}`);
+  console.log(`MTG Commander Architect backend listening at http://${API_BACKEND_HOST}:${PORT}`);
 });
 
 

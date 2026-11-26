@@ -1,0 +1,11 @@
+node_modules
+frontend/node_modules
+backend/node_modules
+frontend/dist
+.git
+.gitignore
+backend/.env.local
+frontend/.env.local
+*.env.local
+.env
+README.md
