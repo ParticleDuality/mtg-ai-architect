@@ -18,23 +18,30 @@ interface CardHoverPreviewProps {
 
 export const CardHoverPreview: React.FC<CardHoverPreviewProps> = ({ hoverState }) => {
   const { formatCardPrice } = useCurrency();
-  const [loadedCard, setLoadedCard] = useState<ScryfallCard | null>(hoverState.card || null);
+  const [fetchedCard, setFetchedCard] = useState<{ queryName: string; card: ScryfallCard | null } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+
+  const requestedName = (hoverState.cardName || '').trim().toLowerCase();
 
   useEffect(() => {
     if (!hoverState.visible) {
+      setFetchedCard(null);
+      setIsLoading(false);
       return;
     }
 
     if (hoverState.card) {
-      setLoadedCard(hoverState.card);
       setIsLoading(false);
-    } else if (hoverState.cardName) {
+      return;
+    }
+
+    if (hoverState.cardName) {
+      const targetName = hoverState.cardName.trim().toLowerCase();
       setIsLoading(true);
       let isMounted = true;
       fetchCardByName(hoverState.cardName).then((scryCard) => {
         if (isMounted) {
-          setLoadedCard(scryCard);
+          setFetchedCard({ queryName: targetName, card: scryCard });
           setIsLoading(false);
         }
       });
@@ -43,6 +50,12 @@ export const CardHoverPreview: React.FC<CardHoverPreviewProps> = ({ hoverState }
       };
     }
   }, [hoverState.card, hoverState.cardName, hoverState.visible]);
+
+  const loadedCard: ScryfallCard | null = hoverState.card
+    ? hoverState.card
+    : fetchedCard && fetchedCard.queryName === requestedName
+      ? fetchedCard.card
+      : null;
 
   if (!hoverState.visible || (!loadedCard && !hoverState.cardName)) {
     return null;
@@ -81,8 +94,9 @@ export const CardHoverPreview: React.FC<CardHoverPreviewProps> = ({ hoverState }
     >
       <div className="relative rounded-2xl p-1 bg-gradient-to-b from-amber-500/50 via-slate-800 to-slate-950 shadow-2xl border border-amber-500/40 backdrop-blur-md">
         {imageUrl ? (
-          <div className="relative overflow-hidden rounded-xl">
+          <div className="relative overflow-hidden rounded-xl bg-slate-900 min-h-[340px]">
             <img
+              key={imageUrl}
               src={imageUrl}
               alt={loadedCard?.name || hoverState.cardName || 'Card preview'}
               className="w-full h-auto object-cover rounded-xl shadow-inner block"
