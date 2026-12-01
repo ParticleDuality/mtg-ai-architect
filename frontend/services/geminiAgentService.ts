@@ -9,12 +9,14 @@ import {
 } from '../types';
 import {
   fetchCardsCollection,
+  searchByOracleTag,
   searchCardsByCriteria,
   isColorIdentityLegal
 } from './scryfallService';
-import { fetchCommanderEdhrecData } from './edhrecService';
+import { fetchCommanderEdhrecData, fetchCommanderAverageDeck } from './edhrecService';
 import { analyzeDeckWithSpellbook } from './commanderSpellbookService';
 import { analyzeDeckRoleGapsAndFetchCandidates } from './deckRoleAnalyzerService';
+import { extractDeckSynergyProfile } from './synergyTagService';
 import {
   AgentUsageMetadata,
   isAgentDebugEnabled,
@@ -560,19 +562,37 @@ async function runCommanderAgentRequest(
   let geminiMs = 0;
   let enrichMs = 0;
 
-  // Step 1A & 1B: Query EDHREC, Scryfall pool, Commander Spellbook, and Scryfall otag: role gaps in parallel
+  // Step 1A & 1B: Query EDHREC, Average Deck, Scryfall pool, Commander Spellbook, Scryfall otag: role gaps & Commander mechanics in parallel
   const useBudgetEdhrec = effectiveMaxPerCard <= 3.0;
   let edhrecData: EdhrecCommanderData | undefined = undefined;
   let scryfallPoolRaw: ScryfallCard[] = [];
+  const synergyProfile = extractDeckSynergyProfile(
+    params.deckState.commander,
+    params.deckState.objective
+  );
 
   const preAiStart = performance.now();
-  const [edhrecSettled, scryfallPoolSettled, spellbookAnalysis, roleGapAnalysis] = await Promise.all([
+  const mechanicStart = performance.now();
+  let mechanicSearchMs = 0;
+  let mechanicSearchError: string | undefined = undefined;
+
+  const [
+    edhrecSettled,
+    averageDeckBenchmark,
+    scryfallPoolSettled,
+    spellbookAnalysis,
+    roleGapAnalysis,
+    mechanicCandidatesRaw
+  ] = await Promise.all([
     commanderName
       ? fetchCommanderEdhrecData(commanderName, useBudgetEdhrec, params.themeSlug).catch((err) => {
           console.warn('Error consultando EDHREC:', err);
           return undefined;
         })
       : Promise.resolve(undefined),
+    commanderName
+      ? fetchCommanderAverageDeck(commanderName, useBudgetEdhrec)
+      : Promise.resolve({ ok: false, cached: false, durationMs: 0 }),
     searchCardsByCriteria({
       colors: commanderColors,
       budgetMaxUsd: effectiveMaxPerCard,
@@ -590,7 +610,24 @@ async function runCommanderAgentRequest(
       budgetMaxUsd: effectiveMaxPerCard,
       existingMainNamesSet,
       excludedSet
-    })
+    }),
+    synergyProfile.combinedClause
+      ? searchByOracleTag({
+          otag: synergyProfile.combinedClause,
+          colors: commanderColors,
+          budgetMaxUsd: effectiveMaxPerCard,
+          limit: 10
+        })
+          .then((cards) => {
+            mechanicSearchMs = Math.round(performance.now() - mechanicStart);
+            return cards;
+          })
+          .catch((err: any) => {
+            mechanicSearchMs = Math.round(performance.now() - mechanicStart);
+            mechanicSearchError = err?.message || String(err);
+            return [] as ScryfallCard[];
+          })
+      : Promise.resolve([] as ScryfallCard[])
   ]);
 
   edhrecData = edhrecSettled;
@@ -781,7 +818,65 @@ async function runCommanderAgentRequest(
     roleGapLines.push(`- Candidatas Scryfall otag para brechas: ${otagStr}`);
   }
 
-  const preAiInsightsBlock = [...spellbookLines, ...roleGapLines].join('\n');
+  const mechanicCandidates = mechanicCandidatesRaw
+    .filter(
+      (c) =>
+        !existingMainNamesSet.has(c.name.toLowerCase()) &&
+        !excludedSet.has(c.name.toLowerCase()) &&
+        !knownCandidateNames.some((n) => n.toLowerCase() === c.name.toLowerCase())
+    )
+    .slice(0, 4);
+
+  // Compare user's mainboard type proportions against EDHREC Average Deck
+  const notableAvgDeltas: string[] = [];
+  if (averageDeckBenchmark.ok && averageDeckBenchmark.counts) {
+    const userTypes = {
+      creature: 0,
+      instant: 0,
+      sorcery: 0,
+      artifact: 0,
+      enchantment: 0,
+      planeswalker: 0,
+      land: 0
+    };
+    for (const c of mainboardCards) {
+      const cat = (c.category || 'Other').toLowerCase();
+      if (cat in userTypes) {
+        userTypes[cat as keyof typeof userTypes] += c.quantity;
+      }
+    }
+    const labels: Array<[keyof typeof userTypes, string]> = [
+      ['creature', 'Criaturas'],
+      ['instant', 'Instantáneos'],
+      ['sorcery', 'Conjuros'],
+      ['artifact', 'Artefactos'],
+      ['enchantment', 'Encantamientos'],
+      ['land', 'Tierras']
+    ];
+    for (const [key, label] of labels) {
+      const avgVal = averageDeckBenchmark.counts[key];
+      const userVal = userTypes[key];
+      const diff = userVal - avgVal;
+      if (Math.abs(diff) >= 4) {
+        notableAvgDeltas.push(`${label}: ${userVal} vs ${avgVal} prom (${diff > 0 ? `+${diff}` : diff})`);
+      }
+    }
+  }
+
+  const phase2Lines: string[] = [];
+  if (notableAvgDeltas.length > 0) {
+    phase2Lines.push(`- Desviaciones frente al mazo promedio: ${notableAvgDeltas.join(', ')}`);
+  }
+  if (mechanicCandidates.length > 0) {
+    const mechStr = mechanicCandidates
+      .map((c) => `${c.name} (${c.prices?.usd ? `$${c.prices.usd}` : 'N/D'})`)
+      .join(', ');
+    phase2Lines.push(
+      `- Joyas por mecánica (${synergyProfile.tags.map((t) => t.label).join(', ')}): ${mechStr}`
+    );
+  }
+
+  const preAiInsightsBlock = [...spellbookLines, ...roleGapLines, ...phase2Lines].join('\n');
 
   // Compact plain-text prompt asking Gemini for clean Markdown
   const prompt = `Eres Urza, experto en MTG Commander (EDH). Responde en español en Markdown limpio y conciso.
@@ -961,6 +1056,23 @@ Sugerencia: [pregunta breve en español]`.trim();
             priceUsd: c.card.prices?.usd
           })),
           errors: roleGapAnalysis.errors
+        },
+        averageDeck: {
+          ok: averageDeckBenchmark.ok,
+          cached: averageDeckBenchmark.cached,
+          durationMs: averageDeckBenchmark.durationMs,
+          notableDeltas: notableAvgDeltas,
+          error: averageDeckBenchmark.errorMessage
+        },
+        mechanicSearch: {
+          durationMs: mechanicSearchMs,
+          source: synergyProfile.source,
+          tags: synergyProfile.tags.map((t) => t.label),
+          candidates: mechanicCandidates.map((c) => ({
+            name: c.name,
+            priceUsd: c.prices?.usd
+          })),
+          error: mechanicSearchError
         }
       },
       prompt: {
@@ -1005,6 +1117,9 @@ Sugerencia: [pregunta breve en español]`.trim();
     }
     for (const rcItem of roleGapAnalysis.roleCandidates) {
       localScryfallMap.set(rcItem.card.name.toLowerCase(), rcItem.card);
+    }
+    for (const mc of mechanicCandidates) {
+      localScryfallMap.set(mc.name.toLowerCase(), mc);
     }
 
     const namesToFetch = parsedMd.parsedRecs

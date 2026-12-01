@@ -5,6 +5,27 @@ const EDHREC_JSON_BASE = 'https://json.edhrec.com/pages';
 // In-memory cache to avoid redundant EDHREC calls
 const edhrecCache = new Map<string, EdhrecCommanderData>();
 
+export interface EdhrecAverageDeckCounts {
+  creature: number;
+  instant: number;
+  sorcery: number;
+  artifact: number;
+  enchantment: number;
+  planeswalker: number;
+  land: number;
+}
+
+export interface EdhrecAverageDeckBenchmark {
+  ok: boolean;
+  cached: boolean;
+  durationMs: number;
+  url?: string;
+  counts?: EdhrecAverageDeckCounts;
+  errorMessage?: string;
+}
+
+const averageDeckCache = new Map<string, EdhrecAverageDeckBenchmark>();
+
 /**
  * Formats a Magic card name into the URL slug used by pyedhrec / EDHREC.
  * E.g. "Atraxa, Praetors' Voice" -> "atraxa-praetors-voice"
@@ -210,5 +231,87 @@ export async function fetchCommanderEdhrecData(
     errorMessage:
       lastErrorMsg ||
       'No se pudo obtener respuesta de json.edhrec.com desde el navegador.'
+  };
+}
+
+/**
+ * Fetches EDHREC's Average Deck type distribution benchmark for a commander
+ * (creatures, instants, sorceries, artifacts, enchantments, planeswalkers, lands).
+ */
+export async function fetchCommanderAverageDeck(
+  commanderName: string,
+  budgetMode: boolean = true
+): Promise<EdhrecAverageDeckBenchmark> {
+  const startedAt = performance.now();
+  const slug = formatEdhrecSlug(commanderName);
+  if (!slug) {
+    return {
+      ok: false,
+      cached: false,
+      durationMs: 0,
+      errorMessage: 'Sin comandante para consultar Average Deck.'
+    };
+  }
+
+  const cacheKey = `${slug}:${budgetMode ? 'budget' : 'std'}`;
+  const cached = averageDeckCache.get(cacheKey);
+  if (cached) {
+    return {
+      ...cached,
+      cached: true,
+      durationMs: Math.round(performance.now() - startedAt)
+    };
+  }
+
+  const candidateUrls: string[] = [];
+  if (budgetMode) {
+    candidateUrls.push(`${EDHREC_JSON_BASE}/average-decks/${slug}/budget.json`);
+  }
+  candidateUrls.push(`${EDHREC_JSON_BASE}/average-decks/${slug}.json`);
+
+  let lastErr = '';
+  for (const url of candidateUrls) {
+    try {
+      const json = await fetchEdhrecJson(url);
+      const counts: EdhrecAverageDeckCounts = {
+        creature: Number(json?.creature || 0),
+        instant: Number(json?.instant || 0),
+        sorcery: Number(json?.sorcery || 0),
+        artifact: Number(json?.artifact || 0),
+        enchantment: Number(json?.enchantment || 0),
+        planeswalker: Number(json?.planeswalker || 0),
+        land: Number(json?.land || 0)
+      };
+
+      const total =
+        counts.creature +
+        counts.instant +
+        counts.sorcery +
+        counts.artifact +
+        counts.enchantment +
+        counts.planeswalker +
+        counts.land;
+
+      if (total < 30) continue;
+
+      const result: EdhrecAverageDeckBenchmark = {
+        ok: true,
+        cached: false,
+        durationMs: Math.round(performance.now() - startedAt),
+        url,
+        counts
+      };
+      averageDeckCache.set(cacheKey, result);
+      return result;
+    } catch (err: any) {
+      lastErr = err?.message || String(err);
+    }
+  }
+
+  return {
+    ok: false,
+    cached: false,
+    durationMs: Math.round(performance.now() - startedAt),
+    errorMessage: lastErr || 'No se pudo obtener el Average Deck de EDHREC.'
   };
 }

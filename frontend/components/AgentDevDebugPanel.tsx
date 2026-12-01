@@ -300,6 +300,44 @@ export const AgentDevDebugPanel: React.FC = () => {
                                   .join(', ')}
                               </div>
                             )}
+                            {entry.preAiCuration.averageDeck && (
+                              <div className="pt-1 border-t border-slate-800/80">
+                                <span className="text-emerald-300 font-semibold">
+                                  Average Deck ({entry.preAiCuration.averageDeck.durationMs}ms
+                                  {entry.preAiCuration.averageDeck.cached ? ', caché' : ''}):
+                                </span>{' '}
+                                {entry.preAiCuration.averageDeck.ok
+                                  ? entry.preAiCuration.averageDeck.notableDeltas.length > 0
+                                    ? entry.preAiCuration.averageDeck.notableDeltas.join(' | ')
+                                    : 'Proporciones alineadas al promedio'
+                                  : `FALLO — ${entry.preAiCuration.averageDeck.error || 'N/D'}`}
+                              </div>
+                            )}
+                            {entry.preAiCuration.mechanicSearch &&
+                              entry.preAiCuration.mechanicSearch.tags.length > 0 && (
+                                <div className="pt-1 border-t border-slate-800/80 space-y-0.5">
+                                  <div>
+                                    <span className="text-amber-300 font-semibold">
+                                      Mecánicas ({entry.preAiCuration.mechanicSearch.source},{' '}
+                                      {entry.preAiCuration.mechanicSearch.durationMs}ms):
+                                    </span>{' '}
+                                    {entry.preAiCuration.mechanicSearch.tags.join(', ')}
+                                  </div>
+                                  {entry.preAiCuration.mechanicSearch.candidates.length > 0 && (
+                                    <div className="text-slate-300">
+                                      Joyas mecánicas:{' '}
+                                      {entry.preAiCuration.mechanicSearch.candidates
+                                        .map((c) => `${c.name}${c.priceUsd ? ` ($${c.priceUsd})` : ''}`)
+                                        .join(', ')}
+                                    </div>
+                                  )}
+                                  {entry.preAiCuration.mechanicSearch.error && (
+                                    <div className="text-rose-300">
+                                      Error mecánicas: {entry.preAiCuration.mechanicSearch.error}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                           </div>
                         )}
 

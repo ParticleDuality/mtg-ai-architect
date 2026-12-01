@@ -59,6 +59,20 @@ export interface AgentDebugEntry {
       candidates: Array<{ roleLabel: string; name: string; priceUsd?: string | null }>;
       errors: string[];
     };
+    averageDeck?: {
+      ok: boolean;
+      cached: boolean;
+      durationMs: number;
+      notableDeltas: string[];
+      error?: string;
+    };
+    mechanicSearch?: {
+      durationMs: number;
+      source: string;
+      tags: string[];
+      candidates: Array<{ name: string; priceUsd?: string | null }>;
+      error?: string;
+    };
   };
   prompt: {
     charLength: number;
