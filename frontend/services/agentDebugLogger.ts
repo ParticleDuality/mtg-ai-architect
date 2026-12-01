@@ -34,6 +34,32 @@ export interface AgentDebugEntry {
     verifiedEdhrecCount: number;
     errors: string[];
   };
+  preAiCuration?: {
+    spellbook: {
+      ok: boolean;
+      cached: boolean;
+      durationMs: number;
+      bracket?: string;
+      includedCombosCount: number;
+      protectedCards: string[];
+      almostCombos: Array<{ missingCardName: string; existingCards: string[]; produces: string[] }>;
+      error?: string;
+    };
+    roleGaps: {
+      durationMs: number;
+      counts: {
+        lands: number;
+        ramp: number;
+        draw: number;
+        removal: number;
+        boardWipe: number;
+        protection: number;
+      };
+      gaps: Array<{ label: string; otag: string; currentCount: number; targetCount: number }>;
+      candidates: Array<{ roleLabel: string; name: string; priceUsd?: string | null }>;
+      errors: string[];
+    };
+  };
   prompt: {
     charLength: number;
     approxTokens: number;
@@ -108,6 +134,9 @@ export function recordAgentDebugLog(entry: AgentDebugEntry): void {
   });
   console.log('EDHREC:', entry.edhrec);
   console.log('Scryfall:', entry.scryfall);
+  if (entry.preAiCuration) {
+    console.log('Curaduría Pre-IA (Spellbook + otag:):', entry.preAiCuration);
+  }
   console.log('Parsing:', entry.parsing);
   if (entry.prompt.text) {
     console.log(`Prompt (${entry.prompt.charLength} chars):`, entry.prompt.text);

@@ -231,6 +231,78 @@ export const AgentDevDebugPanel: React.FC = () => {
                           )}
                         </div>
 
+                        {/* Pre-AI Curation (Phase 1: Commander Spellbook + Scryfall otag:) */}
+                        {entry.preAiCuration && (
+                          <div className="bg-black/30 p-2 rounded border border-purple-800/50 space-y-1.5">
+                            <div className="text-purple-300 font-bold">
+                              Curaduría Pre-IA (Spellbook + Scryfall otag:)
+                            </div>
+                            <div className="text-slate-300">
+                              <span className="text-purple-200 font-semibold">Spellbook:</span>{' '}
+                              {entry.preAiCuration.spellbook.ok ? 'OK' : 'FALLO'}{' '}
+                              ({entry.preAiCuration.spellbook.durationMs}ms
+                              {entry.preAiCuration.spellbook.cached ? ', caché' : ''})
+                              {entry.preAiCuration.spellbook.bracket
+                                ? ` | ${entry.preAiCuration.spellbook.bracket}`
+                                : ''}
+                              {entry.preAiCuration.spellbook.error
+                                ? ` — ${entry.preAiCuration.spellbook.error}`
+                                : ''}
+                            </div>
+                            <div>
+                              Combos activos: {entry.preAiCuration.spellbook.includedCombosCount}
+                              {entry.preAiCuration.spellbook.protectedCards.length > 0 && (
+                                <span className="text-emerald-300">
+                                  {' '}
+                                  | Protegidas:{' '}
+                                  {entry.preAiCuration.spellbook.protectedCards.join(', ')}
+                                </span>
+                              )}
+                            </div>
+                            {entry.preAiCuration.spellbook.almostCombos.length > 0 && (
+                              <div className="text-amber-200">
+                                Combos a 1 carta:{' '}
+                                {entry.preAiCuration.spellbook.almostCombos
+                                  .map(
+                                    (c) =>
+                                      `${c.missingCardName} (+ ${c.existingCards.join(' + ')})`
+                                  )
+                                  .join(' | ')}
+                              </div>
+                            )}
+                            <div className="pt-1 border-t border-slate-800/80">
+                              <span className="text-cyan-300 font-semibold">
+                                Pilares del mazo ({entry.preAiCuration.roleGaps.durationMs}ms):
+                              </span>{' '}
+                              Tierras {entry.preAiCuration.roleGaps.counts.lands} | Rampa{' '}
+                              {entry.preAiCuration.roleGaps.counts.ramp} | Robo{' '}
+                              {entry.preAiCuration.roleGaps.counts.draw} | Remoción{' '}
+                              {entry.preAiCuration.roleGaps.counts.removal} | Limpiezas{' '}
+                              {entry.preAiCuration.roleGaps.counts.boardWipe} | Protección{' '}
+                              {entry.preAiCuration.roleGaps.counts.protection}
+                            </div>
+                            {entry.preAiCuration.roleGaps.gaps.length > 0 && (
+                              <div className="text-cyan-200/90">
+                                Brechas:{' '}
+                                {entry.preAiCuration.roleGaps.gaps
+                                  .map((g) => `${g.label} (${g.currentCount}/${g.targetCount})`)
+                                  .join(', ')}
+                              </div>
+                            )}
+                            {entry.preAiCuration.roleGaps.candidates.length > 0 && (
+                              <div className="text-slate-300">
+                                Candidatas otag:{' '}
+                                {entry.preAiCuration.roleGaps.candidates
+                                  .map(
+                                    (c) =>
+                                      `${c.name} [${c.roleLabel}${c.priceUsd ? ` $${c.priceUsd}` : ''}]`
+                                  )
+                                  .join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {/* Collapsible Prompt */}
                         {entry.prompt.text && (
                           <details className="bg-black/30 p-2 rounded border border-slate-800">

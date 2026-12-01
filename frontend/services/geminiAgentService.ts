@@ -13,6 +13,8 @@ import {
   isColorIdentityLegal
 } from './scryfallService';
 import { fetchCommanderEdhrecData } from './edhrecService';
+import { analyzeDeckWithSpellbook } from './commanderSpellbookService';
+import { analyzeDeckRoleGapsAndFetchCandidates } from './deckRoleAnalyzerService';
 import {
   AgentUsageMetadata,
   isAgentDebugEnabled,
@@ -546,33 +548,43 @@ async function runCommanderAgentRequest(
   let geminiMs = 0;
   let enrichMs = 0;
 
-  // Step 1A: Query EDHREC (isolated try/catch)
+  // Step 1A & 1B: Query EDHREC, Scryfall pool, Commander Spellbook, and Scryfall otag: role gaps in parallel
   const useBudgetEdhrec = effectiveMaxPerCard <= 3.0;
   let edhrecData: EdhrecCommanderData | undefined = undefined;
-  const edhrecStart = performance.now();
-  if (commanderName) {
-    try {
-      edhrecData = await fetchCommanderEdhrecData(commanderName, useBudgetEdhrec, params.themeSlug);
-    } catch (err) {
-      console.warn('Error consultando EDHREC:', err);
-    }
-  }
-  edhrecMs = Math.round(performance.now() - edhrecStart);
-
-  // Step 1B: Query Scryfall pre-search pool (isolated try/catch for [Fallo en Scryfall])
-  const scryfallStart = performance.now();
   let scryfallPoolRaw: ScryfallCard[] = [];
-  try {
-    scryfallPoolRaw = await searchCardsByCriteria({
+
+  const preAiStart = performance.now();
+  const [edhrecSettled, scryfallPoolSettled, spellbookAnalysis, roleGapAnalysis] = await Promise.all([
+    commanderName
+      ? fetchCommanderEdhrecData(commanderName, useBudgetEdhrec, params.themeSlug).catch((err) => {
+          console.warn('Error consultando EDHREC:', err);
+          return undefined;
+        })
+      : Promise.resolve(undefined),
+    searchCardsByCriteria({
       colors: commanderColors,
       budgetMaxUsd: effectiveMaxPerCard,
       limit: 14
-    });
-  } catch (err) {
-    const scryErr = formatTaggedError('[Fallo en Scryfall]', err);
-    scryfallErrors.push(scryErr.formatted);
-    console.error(scryErr.formatted);
-  }
+    }).catch((err) => {
+      const scryErr = formatTaggedError('[Fallo en Scryfall]', err);
+      scryfallErrors.push(scryErr.formatted);
+      console.error(scryErr.formatted);
+      return [] as ScryfallCard[];
+    }),
+    analyzeDeckWithSpellbook(params.deckState),
+    analyzeDeckRoleGapsAndFetchCandidates({
+      mainboardCards,
+      commanderColors,
+      budgetMaxUsd: effectiveMaxPerCard,
+      existingMainNamesSet,
+      excludedSet
+    })
+  ]);
+
+  edhrecData = edhrecSettled;
+  scryfallPoolRaw = scryfallPoolSettled;
+  edhrecMs = Math.round(performance.now() - preAiStart);
+  const scryfallStart = performance.now();
 
   // Build map of EDHREC metrics by lowercase card name
   const edhrecMetricsMap = new Map<string, EdhrecCardEntry>();
@@ -710,6 +722,55 @@ async function runCommanderAgentRequest(
       ? `NO repitas: ${params.excludedCardNames.join(', ')}.`
       : '';
 
+  const spellbookLines: string[] = [];
+  if (spellbookAnalysis.ok) {
+    if (spellbookAnalysis.bracket) {
+      spellbookLines.push(`- Bracket estimado (Spellbook): ${spellbookAnalysis.bracket.label}`);
+    }
+    if (spellbookAnalysis.protectedCardNames.length > 0) {
+      spellbookLines.push(
+        `- Piezas de combo activas (NO sugerir sacar): ${spellbookAnalysis.protectedCardNames.join(', ')}`
+      );
+    }
+    if (spellbookAnalysis.almostIncludedCombos.length > 0) {
+      const almostStr = spellbookAnalysis.almostIncludedCombos
+        .slice(0, 3)
+        .map(
+          (c) =>
+            `${c.missingCardName} (completa combo con ${c.existingCards.join(' + ')}${
+              c.produces.length > 0 ? ` -> ${c.produces[0]}` : ''
+            })`
+        )
+        .join('; ');
+      spellbookLines.push(`- Combos a 1 carta de completarse: ${almostStr}`);
+    }
+  }
+
+  const roleGapLines: string[] = [];
+  const rc = roleGapAnalysis.counts;
+  roleGapLines.push(
+    `- Pilares actuales aprox.: Tierras ${rc.lands}, Rampa ${rc.ramp}, Robo ${rc.draw}, Remoción ${rc.removal}, Limpiezas ${rc.boardWipe}, Protección ${rc.protection}`
+  );
+  if (roleGapAnalysis.gaps.length > 0) {
+    roleGapLines.push(
+      `- Brechas prioritarias: ${roleGapAnalysis.gaps
+        .slice(0, 3)
+        .map((g) => `${g.label} (${g.currentCount}/${g.targetCount})`)
+        .join(', ')}`
+    );
+  }
+  if (roleGapAnalysis.roleCandidates.length > 0) {
+    const otagStr = roleGapAnalysis.roleCandidates
+      .map(
+        (c) =>
+          `${c.card.name} [${c.roleLabel}, ${c.card.prices?.usd ? `$${c.card.prices.usd}` : 'N/D'}]`
+      )
+      .join(', ');
+    roleGapLines.push(`- Candidatas Scryfall otag para brechas: ${otagStr}`);
+  }
+
+  const preAiInsightsBlock = [...spellbookLines, ...roleGapLines].join('\n');
+
   // Compact plain-text prompt asking Gemini for clean Markdown
   const prompt = `Eres Urza, experto en MTG Commander (EDH). Responde en español en Markdown limpio y conciso.
 
@@ -719,6 +780,9 @@ MAZO:
 - Presupuesto: ${budgetDirective}
 - Principal (${totalMainboardCards}/100): ${mainboardNamesList}
 - Sideboard (${totalSideboardCards}): ${sideboardNamesList}
+
+DIAGNÓSTICO PRE-IA (SPELLBOOK + SCRYFALL OTAG):
+${preAiInsightsBlock}
 
 CANDIDATAS EDHREC/SCRYFALL:
 ${topCandidatesSummary}
@@ -854,6 +918,38 @@ Sugerencia: [pregunta breve en español]`.trim();
         verifiedEdhrecCount: verifiedEdhrecCards.length,
         errors: scryfallErrors
       },
+      preAiCuration: {
+        spellbook: {
+          ok: spellbookAnalysis.ok,
+          cached: spellbookAnalysis.cached,
+          durationMs: spellbookAnalysis.durationMs,
+          bracket: spellbookAnalysis.bracket?.label,
+          includedCombosCount: spellbookAnalysis.includedCombos.length,
+          protectedCards: spellbookAnalysis.protectedCardNames,
+          almostCombos: spellbookAnalysis.almostIncludedCombos.map((c) => ({
+            missingCardName: c.missingCardName,
+            existingCards: c.existingCards,
+            produces: c.produces
+          })),
+          error: spellbookAnalysis.error
+        },
+        roleGaps: {
+          durationMs: roleGapAnalysis.durationMs,
+          counts: roleGapAnalysis.counts,
+          gaps: roleGapAnalysis.gaps.map((g) => ({
+            label: g.label,
+            otag: g.otag,
+            currentCount: g.currentCount,
+            targetCount: g.targetCount
+          })),
+          candidates: roleGapAnalysis.roleCandidates.map((c) => ({
+            roleLabel: c.roleLabel,
+            name: c.card.name,
+            priceUsd: c.card.prices?.usd
+          })),
+          errors: roleGapAnalysis.errors
+        }
+      },
       prompt: {
         charLength: prompt.length,
         approxTokens: Math.ceil(prompt.length / 4),
@@ -893,6 +989,9 @@ Sugerencia: [pregunta breve en español]`.trim();
     }
     for (const sc of scryfallBudgetPool) {
       localScryfallMap.set(sc.name.toLowerCase(), sc);
+    }
+    for (const rcItem of roleGapAnalysis.roleCandidates) {
+      localScryfallMap.set(rcItem.card.name.toLowerCase(), rcItem.card);
     }
 
     const namesToFetch = parsedMd.parsedRecs
