@@ -38,6 +38,8 @@ interface RecommendationsTabProps {
   onCardHover?: (card: ScryfallCard | undefined, cardName: string, event: React.MouseEvent) => void;
   onCardLeave?: () => void;
   onForceRethink?: (themeSlug?: string) => void;
+  onRecalculateSwap?: (rec: CardRecommendation) => void;
+  recalculatingSwapCard?: string | null;
   isRethinking?: boolean;
   hasAnalyzed?: boolean;
   reasonIfEmpty?: string;
@@ -55,6 +57,8 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
   onCardHover,
   onCardLeave,
   onForceRethink,
+  onRecalculateSwap,
+  recalculatingSwapCard = null,
   isRethinking = false,
   hasAnalyzed = false,
   reasonIfEmpty,
@@ -101,15 +105,9 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
                 ? 'Optimizaciones y Swaps Económicos'
                 : `Completar a 100 cartas (Faltan ${Math.max(0, 100 - totalCards)})`}
             </h3>
-            {edhrecData?.ok && (
-              <span className="text-[10px] bg-blue-950/80 text-blue-300 border border-blue-700/60 px-2 py-0.5 rounded font-mono flex items-center gap-1">
-                <Database className="w-3 h-3" />
-                EDHREC API ({edhrecData.isBudgetEndpoint ? 'Budget' : 'General'})
-              </span>
-            )}
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            Restricción activa: <strong className="text-amber-300 font-mono">{ceilingText}</strong>. Sinergias impulsadas por datos de EDHREC (pyedhrec API) + Scryfall.
+            Restricción activa: <strong className="text-amber-300 font-mono">{ceilingText}</strong>. Recomendaciones filtradas por sinergia e identidad de color.
           </p>
         </div>
 
@@ -123,7 +121,7 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
                     ? 'bg-amber-950/60 border-amber-700/60 text-amber-300'
                     : 'bg-emerald-950/50 border-emerald-800/50 text-emerald-300'
               }`}
-              title="Consultas IA restantes hoy (las respuestas en caché no consumen cuota)"
+              title="Consultas al asistente IA restantes hoy"
             >
               {quota.remaining}/{quota.limit} IA hoy
             </span>
@@ -133,15 +131,15 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
               onClick={() => onForceRethink()}
               disabled={isRethinking}
               className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 shadow transition disabled:opacity-50"
-              title="Generar o repensar recomendaciones con EDHREC y el agente"
+              title="Ejecutar una nueva búsqueda de recomendaciones"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isRethinking ? 'animate-spin' : ''}`} />
               <span>
                 {isRethinking
-                  ? 'Consultando...'
+                  ? 'Analizando...'
                   : hasAnalyzed
-                    ? 'Re-recomendar Cartas'
-                    : 'Analizar y Recomendar'}
+                    ? 'Recomendar nuevamente'
+                    : 'Ejecutar recomendación'}
               </span>
             </button>
           )}
@@ -152,12 +150,12 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
         </div>
       </div>
 
-      {/* EDHREC Themes / Archetypes Quick Filter if available */}
+      {/* Themes / Archetypes Quick Filter if available */}
       {edhrecData?.ok && edhrecData.themes.length > 0 && onForceRethink && (
         <div className="bg-[#12141f] border border-mtg-border rounded-xl p-3 flex flex-wrap items-center gap-2 text-xs">
           <span className="text-[11px] font-semibold text-slate-300 flex items-center gap-1">
             <TrendingUp className="w-3.5 h-3.5 text-blue-400" />
-            Temáticas EDHREC para este comandante:
+            Temáticas populares para este comandante:
           </span>
           {edhrecData.themes.slice(0, 7).map((theme) => (
             <button
@@ -165,7 +163,7 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
               onClick={() => onForceRethink(theme.slug)}
               disabled={isRethinking}
               className="text-[11px] bg-blue-950/40 hover:bg-blue-900/60 text-blue-200 border border-blue-800/50 px-2.5 py-0.5 rounded-full transition disabled:opacity-50"
-              title={`Buscar recomendaciones en EDHREC para la temática ${theme.name}`}
+              title={`Buscar recomendaciones enfocadas en ${theme.name}`}
             >
               {theme.name}
             </button>
@@ -173,8 +171,8 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
         </div>
       )}
 
-      {/* Technical error diagnostic banner (even when fallback recommendations are shown) */}
-      {errorDetails && recommendations.length > 0 && (
+      {/* Technical error diagnostic banner (dev-only) */}
+      {import.meta.env.DEV && errorDetails && recommendations.length > 0 && (
         <div className="bg-rose-950/30 border border-rose-800/60 rounded-xl p-3 text-xs text-rose-200 space-y-1">
           <div className="flex items-center gap-1.5 font-bold text-rose-300">
             <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
@@ -183,16 +181,6 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
           <pre className="font-mono text-[10px] text-rose-100/90 whitespace-pre-wrap break-words max-h-36 overflow-y-auto bg-black/40 p-2 rounded border border-rose-900/40">
             {errorDetails}
           </pre>
-        </div>
-      )}
-
-      {/* Non-blocking EDHREC status note if browser access to json.edhrec.com fell back */}
-      {edhrecData && !edhrecData.ok && edhrecData.errorMessage && (
-        <div className="bg-slate-900/80 border border-slate-800 rounded-xl px-3.5 py-2 text-[11px] text-slate-400 flex items-center gap-2">
-          <Database className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-          <span className="truncate">
-            Nota EDHREC: {edhrecData.errorMessage} — usando Scryfall + Gemini IA como respaldo.
-          </span>
         </div>
       )}
 
@@ -292,40 +280,59 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
                   <p className="text-[11px] text-slate-300 leading-relaxed">{rec.reason}</p>
                 </div>
 
-                {/* Swap Indicator */}
+                {/* Swap Indicator + Recalculate Cut */}
                 {rec.replacesCardName && (
-                  <div
-                    onMouseEnter={(e) => {
-                      e.stopPropagation();
-                      onCardHover && onCardHover(undefined, rec.replacesCardName!, e);
-                    }}
-                    onMouseMove={(e) => {
-                      e.stopPropagation();
-                      onCardHover && onCardHover(undefined, rec.replacesCardName!, e);
-                    }}
-                    onMouseLeave={() => onCardLeave && onCardLeave()}
-                    className="flex items-center gap-1.5 text-xs text-rose-300 bg-rose-950/30 border border-rose-900/40 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-rose-900/30"
-                  >
-                    <ArrowRightLeft className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
-                    <span className="truncate">
-                      Reemplaza a: <strong>{rec.replacesCardName}</strong>
-                    </span>
+                  <div className="flex items-center gap-1.5">
+                    <div
+                      onMouseEnter={(e) => {
+                        e.stopPropagation();
+                        onCardHover && onCardHover(undefined, rec.replacesCardName!, e);
+                      }}
+                      onMouseMove={(e) => {
+                        e.stopPropagation();
+                        onCardHover && onCardHover(undefined, rec.replacesCardName!, e);
+                      }}
+                      onMouseLeave={() => onCardLeave && onCardLeave()}
+                      className="flex-1 min-w-0 flex items-center gap-1.5 text-xs text-rose-300 bg-rose-950/30 border border-rose-900/40 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-rose-900/30"
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
+                      <span className="truncate">
+                        Reemplaza a: <strong>{rec.replacesCardName}</strong>
+                      </span>
+                    </div>
+                    {onRecalculateSwap && (
+                      <button
+                        type="button"
+                        onClick={() => onRecalculateSwap(rec)}
+                        disabled={Boolean(recalculatingSwapCard) || isRethinking}
+                        className="px-2 py-1.5 text-[10px] font-semibold text-slate-300 hover:text-amber-300 bg-slate-800/80 hover:bg-slate-700 border border-slate-700 rounded-lg flex items-center gap-1 transition flex-shrink-0 disabled:opacity-50"
+                        title="Pedir a Urza otro corte alternativo para esta carta"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${
+                            recalculatingSwapCard === rec.cardName ? 'animate-spin text-amber-400' : ''
+                          }`}
+                        />
+                        <span>Otro corte</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Mana-base impact warning before applying */}
+                {rec.manaBaseWarning && (
+                  <div className="flex items-start gap-1.5 text-[11px] text-amber-200 bg-amber-950/50 border border-amber-600/50 px-2.5 py-1.5 rounded-lg">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
+                    <span className="leading-snug">{rec.manaBaseWarning}</span>
                   </div>
                 )}
               </div>
 
               {/* Action Button */}
-              <div className="p-3 bg-[#181c2b] border-t border-mtg-border flex items-center justify-between">
-                <button
-                  onClick={() => handleInspectCard(rec)}
-                  className="text-[10px] text-slate-400 hover:text-amber-300 flex items-center gap-1 transition"
-                >
-                  <Eye className="w-3 h-3 text-amber-400" />
-                  <span>Ver imagen</span>
-                </button>
+              <div className="p-3 bg-[#181c2b] border-t border-mtg-border flex items-center justify-end">
                 <button
                   onClick={() => onApplyRecommendation(rec)}
-                  className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5 transition shadow"
+                  className="w-full justify-center px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5 transition shadow"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>{rec.replacesCardName ? 'Efectuar Swap' : 'Agregar al Mazo'}</span>
@@ -343,10 +350,10 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
             </div>
             <div className="max-w-lg mx-auto space-y-2">
               <h4 className="font-bold text-base text-slate-100">
-                Listo para analizar tu mazo con EDHREC + Scryfall + Urza IA
+                Listo para analizar tu mazo con Urza IA
               </h4>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Haz clic abajo para consultar los datos de sinergia de EDHREC para tu comandante, filtrar por presupuesto en Scryfall y obtener recomendaciones personalizadas.
+                Haz clic abajo para evaluar la sinergia de tu comandante, detectar oportunidades de mejora y obtener recomendaciones ajustadas a tu presupuesto.
               </p>
             </div>
             {onForceRethink && (
@@ -357,7 +364,7 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
               >
                 <Sparkles className={`w-4 h-4 ${isRethinking ? 'animate-spin' : ''}`} />
                 <span>
-                  {isRethinking ? 'Consultando EDHREC y Scryfall...' : 'Generar Recomendaciones Ahora'}
+                  {isRethinking ? 'Analizando sinergias...' : 'Ejecutar recomendación'}
                 </span>
               </button>
             )}
@@ -393,7 +400,7 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
                   className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 transition"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRethinking ? 'animate-spin' : ''}`} />
-                  <span>Forzar Re-recomendación con Nuevos Criterios</span>
+                  <span>Recomendar nuevamente con nuevos criterios</span>
                 </button>
               )}
             </div>

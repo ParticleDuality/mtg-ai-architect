@@ -18,7 +18,7 @@ import {
   ScryfallCard,
   EdhrecCommanderData
 } from '../types';
-import { askCommanderAgent } from '../services/geminiAgentService';
+import { askCommanderAgent, recalculateSwapTarget } from '../services/geminiAgentService';
 import { fetchCardByName, getCardImageUrl } from '../services/scryfallService';
 import { useCurrency } from '../contexts/CurrencyContext';
 import {
@@ -144,11 +144,11 @@ export const AgentChatDrawer: React.FC<AgentChatDrawerProps> = ({
       sender: 'agent',
       text: `¡Saludos, Planeswalker! Soy Urza, tu Agente Especialista en Commander.
 
-Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomendar cartas ideales para tu mazo y sideboard respetando tu presupuesto.
+Analizo tu comandante, las sinergias del mazo y tu presupuesto para sugerirte cartas y ajustes precisos para tu mazo principal y Sideboard.
 ¿Qué objetivo o mecánica principal deseas explotar en este mazo? (ej. Hordas de trasgos, Contadores +1/+1, Sacrificio/Aristocrats, Spellslinger o Reanimator)`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       suggestedPromptOptions: [
-        'Analiza mi mazo con EDHREC y recomienda cartas sinérgicas',
+        'Analiza mi mazo y recomienda cartas sinérgicas',
         '¿Qué cartas de mi sideboard debería pasar al mazo principal?',
         'Quiero explotar daño directo y sacrificio económico'
       ]
@@ -156,7 +156,56 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
   ]);
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [recalculatingKey, setRecalculatingKey] = useState<string | null>(null);
+  const [rejectedCutsMap, setRejectedCutsMap] = useState<Record<string, string[]>>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const handleRecalculateInChatSwap = async (msgId: string, rec: CardRecommendation) => {
+    const key = `${msgId}::${rec.cardName.toLowerCase()}`;
+    if (recalculatingKey || isBusy) return;
+
+    const prevRejected = rejectedCutsMap[rec.cardName.toLowerCase()] || [];
+    const nextRejected = rec.replacesCardName
+      ? Array.from(new Set([...prevRejected, rec.replacesCardName]))
+      : prevRejected;
+
+    setRecalculatingKey(key);
+    try {
+      const res = await recalculateSwapTarget({
+        deckState,
+        recommendation: rec,
+        rejectedCutNames: nextRejected
+      });
+
+      if (res.replacesCardName) {
+        setRejectedCutsMap((prev) => ({
+          ...prev,
+          [rec.cardName.toLowerCase()]: nextRejected
+        }));
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId && m.recommendations
+              ? {
+                  ...m,
+                  recommendations: m.recommendations.map((r) =>
+                    r.cardName === rec.cardName
+                      ? {
+                          ...r,
+                          replacesCardName: res.replacesCardName,
+                          reason: res.reason || r.reason,
+                          manaBaseWarning: res.manaBaseWarning
+                        }
+                      : r
+                  )
+                }
+              : m
+          )
+        );
+      }
+    } finally {
+      setRecalculatingKey(null);
+    }
+  };
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -179,7 +228,7 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
     if (isBusy) return;
 
     const queryText = forceRethink
-      ? 'Re-recomienda cartas diferentes con nuevas sinergias económicas'
+      ? 'Recomienda nuevamente cartas diferentes con nuevas sinergias económicas'
       : text.trim();
 
     const userMsg: AgentChatMessage = {
@@ -303,7 +352,7 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
                         ? 'bg-amber-950/70 text-amber-300 border-amber-700/60'
                         : 'bg-emerald-950/60 text-emerald-300 border-emerald-800/50'
                   }`}
-                  title="Consultas IA restantes hoy (las respuestas en caché y EDHREC/Scryfall no consumen cuota)"
+                  title="Consultas al asistente IA restantes hoy"
                 >
                   {quota.remaining}/{quota.limit} IA hoy
                 </span>
@@ -317,13 +366,13 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
         </div>
 
         <button
-          onClick={() => handleSendMessage('Re-recomendar cartas', true)}
+          onClick={() => handleSendMessage('Recomendar nuevamente', true)}
           disabled={isBusy}
           className="p-1.5 text-amber-400 hover:text-amber-200 bg-slate-800/80 hover:bg-slate-700 rounded-lg border border-slate-700 text-xs flex items-center gap-1 transition disabled:opacity-50"
-          title="Forzar al agente a repensar las recomendaciones"
+          title="Recomendar nuevamente con otras opciones"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
-          <span className="hidden sm:inline">Repensar</span>
+          <span className="hidden sm:inline">Otra opción</span>
         </button>
       </div>
 
@@ -343,11 +392,11 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
             >
               <MarkdownText content={msg.text} isUserMessage={msg.sender === 'user'} />
 
-              {/* In-chat Card Recommendations Cards */}
+              {/* Unified in-chat visual Card Recommendations */}
               {msg.recommendations && msg.recommendations.length > 0 && (
                 <div className="mt-3 pt-3 border-t border-slate-700/60 space-y-2">
                   <div className="text-[11px] font-semibold text-amber-300 flex items-center gap-1">
-                    <Sparkles className="w-3.5 h-3.5" /> Cartas verificadas (EDHREC + Scryfall):
+                    <Sparkles className="w-3.5 h-3.5" /> Cartas recomendadas:
                   </div>
                   <div className="grid grid-cols-1 gap-2">
                     {msg.recommendations.map((rec, i) => {
@@ -409,7 +458,7 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
                                 {rec.roleCategory}
                               </span>
                             </div>
-                            <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">
+                            <p className="text-[11px] text-slate-300 mt-1 leading-relaxed whitespace-normal">
                               {rec.reason}
                             </p>
                             {rec.isSideboardCandidate && (
@@ -418,8 +467,71 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
                               </p>
                             )}
                             {rec.replacesCardName && (
-                              <p className="text-[10px] text-rose-300/80 mt-0.5">
-                                ↺ Reemplaza a: <strong>{rec.replacesCardName}</strong>
+                              <div className="mt-1.5 flex items-center justify-between gap-1.5 flex-wrap">
+                                <span
+                                  onMouseEnter={(e) => {
+                                    e.stopPropagation();
+                                    const outgoing = deckState.cards.find(
+                                      (c) =>
+                                        c.name.toLowerCase() === rec.replacesCardName!.toLowerCase()
+                                    )?.scryfallData;
+                                    onCardHover &&
+                                      onCardHover(outgoing, rec.replacesCardName!, e);
+                                  }}
+                                  onMouseMove={(e) => {
+                                    e.stopPropagation();
+                                    const outgoing = deckState.cards.find(
+                                      (c) =>
+                                        c.name.toLowerCase() === rec.replacesCardName!.toLowerCase()
+                                    )?.scryfallData;
+                                    onCardHover &&
+                                      onCardHover(outgoing, rec.replacesCardName!, e);
+                                  }}
+                                  onMouseLeave={() => onCardLeave && onCardLeave()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const outgoing = deckState.cards.find(
+                                      (c) =>
+                                        c.name.toLowerCase() === rec.replacesCardName!.toLowerCase()
+                                    )?.scryfallData;
+                                    if (outgoing && onSelectCardPreview) {
+                                      onSelectCardPreview(outgoing);
+                                    } else {
+                                      fetchCardByName(rec.replacesCardName!).then(
+                                        (c) => c && onSelectCardPreview && onSelectCardPreview(c)
+                                      );
+                                    }
+                                  }}
+                                  className="text-[10px] text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 border border-rose-900/50 px-1.5 py-0.5 rounded cursor-pointer transition inline-flex items-center gap-1"
+                                  title="Pasa el cursor o haz clic para ver la carta a reemplazar"
+                                >
+                                  ↺ Reemplaza a: <strong className="underline decoration-rose-400/60">{rec.replacesCardName}</strong>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleRecalculateInChatSwap(msg.id, rec);
+                                  }}
+                                  disabled={Boolean(recalculatingKey) || isBusy}
+                                  className="text-[10px] text-slate-300 hover:text-amber-300 bg-slate-800/80 hover:bg-slate-700 border border-slate-700 px-1.5 py-0.5 rounded flex items-center gap-1 transition disabled:opacity-50"
+                                  title="Pedir a Urza que proponga otra carta del mazo para reemplazar"
+                                >
+                                  <RefreshCw
+                                    className={`w-2.5 h-2.5 ${
+                                      recalculatingKey === `${msg.id}::${rec.cardName.toLowerCase()}`
+                                        ? 'animate-spin text-amber-400'
+                                        : ''
+                                    }`}
+                                  />
+                                  <span>Otro corte</span>
+                                </button>
+                              </div>
+                            )}
+                            {rec.manaBaseWarning && (
+                              <p className="text-[10px] text-amber-300 bg-amber-950/60 border border-amber-700/50 rounded px-1.5 py-0.5 mt-1 flex items-start gap-1">
+                                <AlertTriangle className="w-3 h-3 flex-shrink-0 mt-0.5" />
+                                <span>{rec.manaBaseWarning}</span>
                               </p>
                             )}
                           </div>
@@ -470,7 +582,11 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
                   <button
                     key={i}
                     onClick={() =>
-                      handleSendMessage(opt, opt.toLowerCase().includes('re-recomendar'))
+                      handleSendMessage(
+                        opt,
+                        opt.toLowerCase().includes('recomendar nuevamente') ||
+                          opt.toLowerCase().includes('re-recomendar')
+                      )
                     }
                     disabled={isBusy}
                     className="text-[11px] bg-[#1a1e2d] hover:bg-amber-950/50 hover:text-amber-300 text-slate-300 border border-slate-700/60 px-2.5 py-1 rounded-full transition text-left flex items-center gap-1 disabled:opacity-50"
@@ -487,7 +603,7 @@ Consulto datos de sinergia de EDHREC y precios en vivo de Scryfall para recomend
         {isLoading && (
           <div className="flex items-center gap-2 text-slate-400 bg-[#181b29] p-3 rounded-xl border border-mtg-border w-fit text-xs">
             <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-            <span>Consultando EDHREC, Scryfall y calculando sinergias...</span>
+            <span>Analizando tu mazo y calculando sinergias...</span>
           </div>
         )}
         <div ref={messagesEndRef} />

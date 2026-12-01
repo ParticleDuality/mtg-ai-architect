@@ -52,6 +52,7 @@ export interface DeckCard {
   scryfallData?: ScryfallCard;
   isCommander?: boolean;
   isSideboard?: boolean;
+  swappedFrom?: string;
   category?: 'Creature' | 'Instant' | 'Sorcery' | 'Artifact' | 'Enchantment' | 'Planeswalker' | 'Land' | 'Sideboard' | 'Other';
 }
 
@@ -106,6 +107,7 @@ export interface CardRecommendation {
   synergyMechanic: string;
   estimatedPriceUsd: string;
   replacesCardName?: string; // If it's a swap recommendation
+  manaBaseWarning?: string;  // Visible warning if this recommendation removes a land or weakens mana base
   roleCategory: 'Rampa' | 'Robo de cartas' | 'Remoción' | 'Limpieza' | 'Sinergia Principal' | 'Tierra' | 'Finisher';
   scryfallData?: ScryfallCard;
   budgetCompliant?: boolean;

@@ -229,8 +229,10 @@ function parseMarkdownRecommendations(
   const suggestedPrompts: string[] = [];
   let detectedObjective: string | undefined = undefined;
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  const matchedCardLineIndices = new Set<number>();
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx].trim();
     if (!line) continue;
 
     // Optional objective line if Gemini includes one
@@ -253,6 +255,7 @@ function parseMarkdownRecommendations(
       /^(?:[-*]|\d+\.)\s+\*\*([^*]+)\*\*\s*(?:\|\s*Rol:\s*([^|—\n]+))?(?:\|\s*Reemplaza\s*a:\s*([^|—\n]+))?(?:\s*[—–-]\s*|\s*:\s*|\s*\|\s*)(.+)$/i
     );
     if (structuredMatch) {
+      matchedCardLineIndices.add(lineIdx);
       const cardName = structuredMatch[1].trim();
       const roleRaw = structuredMatch[2]?.trim();
       const replacesRaw = structuredMatch[3]?.trim();
@@ -316,13 +319,22 @@ function parseMarkdownRecommendations(
     }
   }
 
-  // Strip helper meta-lines like "Sugerencia:" from conversational text if present
-  const cleanDisplayLines = lines.filter(
-    (l) => !/^(?:[-*]\s*)?\*{0,2}Sugerencia\s*\d*\*{0,2}\s*:/i.test(l.trim())
-  );
+  // Strip helper meta-lines ("Sugerencia:") and structured card bullets (already rendered as visual cards below)
+  const cleanDisplayLines = lines.filter((l, idx) => {
+    const trimmed = l.trim();
+    if (/^(?:[-*]\s*)?\*{0,2}Sugerencia\s*\d*\*{0,2}\s*:/i.test(trimmed)) return false;
+    if (parsedRecs.length > 0 && matchedCardLineIndices.has(idx)) return false;
+    return true;
+  });
+
+  const cleanText = cleanDisplayLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 
   return {
-    cleanText: cleanDisplayLines.join('\n').trim() || markdown.trim(),
+    cleanText:
+      cleanText ||
+      (parsedRecs.length > 0
+        ? 'Aquí tienes mis recomendaciones principales para potenciar tu mazo:'
+        : markdown.trim()),
     detectedObjective,
     parsedRecs,
     suggestedPrompts
@@ -790,17 +802,18 @@ ${topCandidatesSummary}
 ${recentConversationSnippet ? `CONTEXTO RECIENTE:\n${recentConversationSnippet}\n` : ''}CONSULTA:
 ${
   params.forceRethink
-    ? 'Re-recomienda 4-6 cartas diferentes con nuevas sinergias económicas y explica qué reemplazar.'
+    ? 'Recomienda nuevamente 4-6 cartas diferentes con nuevas sinergias económicas y explica qué reemplazar.'
     : params.userPrompt
 }
 ${excludedNote}
 
 FORMATO:
-1. Explicación breve y directa conectando con el comandante y el mazo.
-2. Lista 4-6 cartas (identidad ${colorIdentity}, sin duplicar el mazo principal, nombre exacto en inglés de Scryfall) usando exactamente este formato por línea:
+1. Explicación breve y directa conectando con el comandante y el mazo (sin repetir la lista de cartas aquí).
+2. Lista 4-6 cartas (identidad ${colorIdentity}, sin duplicar el mazo principal, nombre exacto en inglés) usando exactamente este formato por línea:
 - **Nombre Exacto en Inglés** | Rol: [Rampa | Robo de cartas | Remoción | Limpieza | Sinergia Principal | Tierra | Finisher] | Reemplaza a: [Carta del mazo o Ninguna] — Explicación breve de sinergia.
-3. Si alguna carta del Sideboard encaja mejor en el principal, inclúyela.
-4. Añade 2-3 líneas finales con formato:
+3. NO sugieras sacar tierras ni debilitar la base de maná (actualmente ${rc.lands} tierras) a menos que el usuario lo pida explícitamente o el mazo supere 40 tierras.
+4. Si alguna carta del Sideboard encaja mejor en el principal, inclúyela.
+5. Añade 2-3 líneas finales con formato:
 Sugerencia: [pregunta breve en español]`.trim();
 
   // Step 2: Call Gemini API (isolated try/catch for [Fallo en Gemini])
@@ -1045,19 +1058,47 @@ Sugerencia: [pregunta breve en español]`.trim();
 
       const edhrecMetric = edhrecMetricsMap.get(canonicalName.toLowerCase());
 
+      // Check if replacing an outgoing card risks breaking the mana base
+      let manaBaseWarning: string | undefined = undefined;
+      if (rec.replacesCardName) {
+        const outgoingCard = mainboardCards.find(
+          (c) => c.name.toLowerCase() === rec.replacesCardName!.toLowerCase()
+        );
+        if (outgoingCard) {
+          const outType = (outgoingCard.scryfallData?.type_line || '').toLowerCase();
+          const outOracle = (outgoingCard.scryfallData?.oracle_text || '').toLowerCase();
+          const inType = (scryfallCard?.type_line || '').toLowerCase();
+          const isOutgoingLand = outType.includes('land') || outgoingCard.category === 'Land';
+          const isIncomingLand = inType.includes('land') || rec.roleCategory === 'Tierra';
+          const isOutgoingRamp =
+            !isOutgoingLand &&
+            /add \{[wubrgc]\}|add one mana|search your library for a .*land/i.test(outOracle);
+
+          if (isOutgoingLand && !isIncomingLand) {
+            manaBaseWarning = `Este cambio retira una tierra (${outgoingCard.name}) y dejaría el mazo con ${Math.max(
+              0,
+              rc.lands - 1
+            )} tierras.`;
+          } else if (isOutgoingRamp && rec.roleCategory !== 'Rampa' && !isIncomingLand && rc.ramp <= 8) {
+            manaBaseWarning = `Este cambio retira una fuente de rampa (${outgoingCard.name}) con una base de aceleración ajustada.`;
+          }
+        }
+      }
+
       enrichedRecs.push({
         cardName: canonicalName,
         reason: rec.reason,
         synergyMechanic: rec.synergyMechanic,
         estimatedPriceUsd: scryfallCard?.prices?.usd ? `$${scryfallCard.prices.usd}` : 'N/D',
         replacesCardName: rec.replacesCardName,
+        manaBaseWarning,
         roleCategory: rec.roleCategory,
         scryfallData: scryfallCard || undefined,
         budgetCompliant: compliant,
         isSideboardCandidate: rec.isSideboardCandidate,
         edhrecSynergy: edhrecMetric?.synergy,
         edhrecInclusion: edhrecMetric?.inclusion,
-        source: edhrecMetric ? 'EDHREC + Scryfall + IA' : 'Scryfall + IA'
+        source: edhrecMetric ? 'Sinergia + IA' : 'IA'
       });
     }
 
@@ -1129,8 +1170,8 @@ Sugerencia: [pregunta breve en español]`.trim();
           ? parsedMd.suggestedPrompts.slice(0, 3)
           : [
               'Recomiéndame cartas de rampa y robo económicas',
-              '¿Qué arquetipo de EDHREC me recomiendas explotar?',
-              'Re-recomendar con un enfoque alternativo'
+              '¿Qué arquetipo me recomiendas explotar con este comandante?',
+              'Recomendar nuevamente con un enfoque alternativo'
             ]
     };
 
@@ -1166,39 +1207,39 @@ Sugerencia: [pregunta breve en español]`.trim();
 
     return {
       agentResponseText: quotaExceededMessage
-        ? `⏳ **Límite de cuota IA alcanzado:** ${quotaExceededMessage}\n\nMientras tanto, aquí tienes recomendaciones gratuitas verificadas directamente en **EDHREC + Scryfall** para ${commanderDisplay}:`
-        : `No se pudo generar el análisis conversacional de Gemini, pero obtuve estas recomendaciones verificadas directamente de EDHREC y Scryfall para ${commanderDisplay}:`,
+        ? `⏳ **Límite de cuota IA alcanzado:** ${quotaExceededMessage}\n\nMientras tanto, aquí tienes recomendaciones de alta sinergia para ${commanderDisplay}:`
+        : `No se pudo generar el análisis conversacional en este momento, pero aquí tienes recomendaciones de alta sinergia para ${commanderDisplay}:`,
       recommendations: edhrecFallbackRecs,
       edhrecData,
       error: userVisibleError,
       suggestedPromptOptions: quotaExceededMessage
         ? []
-        : ['Reintentar análisis con Urza IA', 'Re-recomendar desde EDHREC']
+        : ['Reintentar análisis con Urza', 'Recomendar nuevamente']
     };
   }
 
   if (scryfallBudgetPool.length > 0) {
     const scryfallFallbackRecs: CardRecommendation[] = scryfallBudgetPool.slice(0, 6).map((sc) => ({
       cardName: sc.name,
-      reason: `Carta popular en Commander (EDHREC Rank #${sc.edhrec_rank || 'N/A'}) dentro de la identidad ${colorIdentity} y tu presupuesto.`,
+      reason: `Carta popular en Commander dentro de la identidad ${colorIdentity} y tu presupuesto.`,
       synergyMechanic: params.deckState.objective || 'Sinergia EDH',
       estimatedPriceUsd: sc.prices?.usd ? `$${sc.prices.usd}` : 'N/D',
       roleCategory: 'Sinergia Principal',
       scryfallData: sc,
       budgetCompliant: true,
-      source: 'Scryfall'
+      source: 'Catálogo'
     }));
 
     emitDebug('fallback', 0, scryfallFallbackRecs.length, [], allDiagnostics);
 
     return {
       agentResponseText: quotaExceededMessage
-        ? `⏳ **Límite de cuota IA alcanzado:** ${quotaExceededMessage}\n\nMientras tanto, consulté **Scryfall** directamente por popularidad EDHREC dentro de tus colores y presupuesto:`
-        : `No se pudo completar la llamada a Gemini, pero consulté Scryfall directamente por popularidad EDHREC dentro de tus colores y presupuesto:`,
+        ? `⏳ **Límite de cuota IA alcanzado:** ${quotaExceededMessage}\n\nMientras tanto, aquí tienes opciones populares dentro de tus colores y presupuesto:`
+        : `No se pudo completar el análisis del asistente en este momento, pero aquí tienes opciones populares dentro de tus colores y presupuesto:`,
       recommendations: scryfallFallbackRecs,
       edhrecData,
       error: userVisibleError,
-      suggestedPromptOptions: quotaExceededMessage ? [] : ['Reintentar análisis con Urza IA']
+      suggestedPromptOptions: quotaExceededMessage ? [] : ['Reintentar análisis con Urza']
     };
   }
 
@@ -1216,4 +1257,158 @@ Sugerencia: [pregunta breve en español]`.trim();
       ? []
       : ['Reintentar análisis del mazo', 'Buscar cartas económicas de rampa']
   };
+}
+
+/**
+ * Lightweight, low-token call to recalculate ONLY which card from the current mainboard
+ * should be cut to make room for a specific recommended card.
+ */
+export async function recalculateSwapTarget(params: {
+  deckState: DeckState;
+  recommendation: CardRecommendation;
+  rejectedCutNames: string[];
+}): Promise<{
+  replacesCardName?: string;
+  reason?: string;
+  manaBaseWarning?: string;
+  error?: string;
+}> {
+  const startedAt = performance.now();
+  const commanderName = params.deckState.commander?.name || '';
+  const mainboardCards = params.deckState.cards.filter((c) => !c.isSideboard);
+  const rejectedSet = new Set(params.rejectedCutNames.map((n) => n.toLowerCase()));
+
+  const totalLands = mainboardCards.reduce((acc, c) => {
+    const t = (c.scryfallData?.type_line || '').toLowerCase();
+    return acc + (t.includes('land') || c.category === 'Land' ? c.quantity : 0);
+  }, 0);
+
+  // Eligible non-commander, non-basic-land, non-rejected cards from mainboard
+  const eligibleCuts = mainboardCards.filter((c) => {
+    const lower = c.name.toLowerCase();
+    if (c.isCommander || lower === commanderName.toLowerCase()) return false;
+    if (rejectedSet.has(lower)) return false;
+    const typeLine = (c.scryfallData?.type_line || '').toLowerCase();
+    if (typeLine.includes('basic land')) return false;
+    return true;
+  });
+
+  if (eligibleCuts.length === 0) {
+    return { error: 'No quedan otras cartas elegibles en el mazo para proponer un nuevo corte.' };
+  }
+
+  const eligibleList = eligibleCuts
+    .map((c) => `${c.name} (${c.scryfallData?.cmc ?? '?'} CMC, ${c.category || 'Other'})`)
+    .join(', ');
+
+  const incomingCard = params.recommendation.scryfallData;
+  const prompt = `Eres Urza, experto en MTG Commander. El usuario quiere incluir **${params.recommendation.cardName}** (${
+    incomingCard?.type_line || params.recommendation.roleCategory
+  }, CMC ${incomingCard?.cmc ?? '?'}, Oráculo: ${compactOracle(incomingCard, 120)}) en su mazo de ${
+    commanderName || 'Commander'
+  } (estrategia: ${params.deckState.objective || 'sinergia del comandante'}).
+
+El usuario descartó sacar: ${params.rejectedCutNames.join(', ') || 'ninguna'}.
+NO sugieras sacar tierras (actualmente ${totalLands} tierras) salvo que el mazo supere 40 tierras.
+
+Cartas elegibles del mazo actual:
+${eligibleList}
+
+Elige LA MEJOR carta a sacar de la lista anterior y responde EXACTAMENTE en 2 líneas:
+REEMPLAZA: [Nombre exacto de la carta a sacar]
+RAZON: [Explicación breve en español de por qué ese corte mejora el mazo]`.trim();
+
+  try {
+    const apiKey = resolveApiKey();
+    const ai = new GoogleGenAI({ apiKey, vertexai: true });
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: { role: 'user', parts: [{ text: prompt }] },
+      config: {
+        maxOutputTokens: 320,
+        temperature: 0.35,
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.MINIMAL
+        }
+      }
+    });
+
+    const text = (response.text || '').trim();
+    const replaceMatch = text.match(/REEMPLAZA\s*:\s*\*{0,2}([^\n*]+)\*{0,2}/i);
+    const reasonMatch = text.match(/RAZ[OÓ]N\s*:\s*(.+)/i);
+    const candidateName = replaceMatch?.[1]?.trim();
+
+    const matchedDeckCard = candidateName
+      ? eligibleCuts.find((c) => c.name.toLowerCase() === candidateName.toLowerCase()) ||
+        eligibleCuts.find((c) => c.name.toLowerCase().includes(candidateName.toLowerCase()))
+      : undefined;
+
+    if (!matchedDeckCard) {
+      return { error: 'No se pudo identificar un corte alternativo válido en el mazo.' };
+    }
+
+    const outType = (matchedDeckCard.scryfallData?.type_line || '').toLowerCase();
+    const isOutgoingLand = outType.includes('land') || matchedDeckCard.category === 'Land';
+    const inType = (incomingCard?.type_line || '').toLowerCase();
+    const isIncomingLand = inType.includes('land') || params.recommendation.roleCategory === 'Tierra';
+
+    const manaBaseWarning =
+      isOutgoingLand && !isIncomingLand
+        ? `Este cambio retira una tierra (${matchedDeckCard.name}) y dejaría el mazo con ${Math.max(
+            0,
+            totalLands - 1
+          )} tierras.`
+        : undefined;
+
+    if (isAgentDebugEnabled()) {
+      recordAgentDebugLog({
+        id: `dbg-swap-${Date.now()}`,
+        timestamp: new Date().toLocaleTimeString(),
+        source: 'recommendations',
+        model: GEMINI_MODEL,
+        userPrompt: `Recalcular swap para ${params.recommendation.cardName}`,
+        commander: commanderName || 'Sin comandante',
+        forceRethink: true,
+        cacheHit: false,
+        deduped: false,
+        status: 'ok',
+        durationMs: Math.round(performance.now() - startedAt),
+        timings: {
+          edhrecMs: 0,
+          scryfallMs: 0,
+          geminiMs: Math.round(performance.now() - startedAt),
+          enrichMs: 0
+        },
+        edhrec: { ok: true, candidatesCount: 0 },
+        scryfall: { poolCount: 0, verifiedEdhrecCount: 0, errors: [] },
+        prompt: {
+          charLength: prompt.length,
+          approxTokens: Math.ceil(prompt.length / 4),
+          text: prompt
+        },
+        usageMetadata: response.usageMetadata
+          ? {
+              promptTokenCount: response.usageMetadata.promptTokenCount,
+              candidatesTokenCount: response.usageMetadata.candidatesTokenCount,
+              thoughtsTokenCount: response.usageMetadata.thoughtsTokenCount,
+              totalTokenCount: response.usageMetadata.totalTokenCount
+            }
+          : undefined,
+        rawGeminiText: text,
+        parsing: { parsedCount: 1, finalCount: 1, filteredOut: [] }
+      });
+    }
+
+    return {
+      replacesCardName: matchedDeckCard.name,
+      reason: reasonMatch?.[1]?.trim() || params.recommendation.reason,
+      manaBaseWarning
+    };
+  } catch (err: any) {
+    const status = err?.status ?? err?.statusCode ?? err?.code;
+    if (status === 429 || String(err?.message || '').includes('QUOTA_EXCEEDED')) {
+      return { error: 'Límite de cuota IA alcanzado temporalmente.' };
+    }
+    return { error: err?.message || 'Error al recalcular el swap.' };
+  }
 }
