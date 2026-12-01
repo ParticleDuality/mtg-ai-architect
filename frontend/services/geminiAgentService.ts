@@ -908,8 +908,8 @@ FORMATO:
 - **Nombre Exacto en Inglés** | Rol: [Rampa | Robo de cartas | Remoción | Limpieza | Sinergia Principal | Tierra | Finisher] | Reemplaza a: [Carta del mazo o Ninguna] — Explicación breve de sinergia.
 3. NO sugieras sacar tierras ni debilitar la base de maná (actualmente ${rc.lands} tierras) a menos que el usuario lo pida explícitamente o el mazo supere 40 tierras.
 4. Si alguna carta del Sideboard encaja mejor en el principal, inclúyela.
-5. Añade 2-3 líneas finales con formato:
-Sugerencia: [pregunta breve en español]`.trim();
+5. Añade 2-3 botones de seguimiento redactados SIEMPRE en primera persona como una petición directa y concreta del jugador hacia ti (UNA sola intención por línea, NUNCA preguntas con "o" ni dirigidas al jugador; ej. "Sugiéreme 4 cartas económicas de protección" o "Busca opciones de robo de cartas para mi estrategia") usando exactamente el formato:
+Sugerencia: [petición directa del jugador en español]`.trim();
 
   // Step 2: Call Gemini API (isolated try/catch for [Fallo en Gemini])
   let geminiMarkdownText: string | null = null;
@@ -1284,9 +1284,9 @@ Sugerencia: [pregunta breve en español]`.trim();
         parsedMd.suggestedPrompts.length > 0
           ? parsedMd.suggestedPrompts.slice(0, 3)
           : [
-              'Recomiéndame cartas de rampa y robo económicas',
-              '¿Qué arquetipo me recomiendas explotar con este comandante?',
-              'Recomendar nuevamente con un enfoque alternativo'
+              'Sugiéreme cartas económicas de rampa',
+              'Sugiéreme cartas de robo para mi comandante',
+              'Recomendar nuevamente con otro enfoque'
             ]
     };
 

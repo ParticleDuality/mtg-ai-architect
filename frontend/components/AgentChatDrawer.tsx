@@ -406,17 +406,17 @@ Analizo tu comandante, las sinergias del mazo y tu presupuesto para sugerirte ca
                       return (
                         <div
                           key={i}
-                          onMouseEnter={(e) =>
-                            onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
-                          }
-                          onMouseMove={(e) =>
-                            onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
-                          }
-                          onMouseLeave={() => onCardLeave && onCardLeave()}
-                          className="bg-[#0e1017] hover:bg-slate-900 border border-slate-800 hover:border-amber-500/50 p-2.5 rounded-lg flex items-center justify-between gap-2.5 transition group"
+                          className="bg-[#0e1017] hover:bg-slate-900 border border-slate-800 hover:border-amber-500/50 p-2.5 rounded-lg flex items-start justify-between gap-2.5 transition group"
                         >
                           <div
                             onClick={() => handleCardClick(rec)}
+                            onMouseEnter={(e) =>
+                              onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
+                            }
+                            onMouseMove={(e) =>
+                              onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
+                            }
+                            onMouseLeave={() => onCardLeave && onCardLeave()}
                             className="relative cursor-pointer overflow-hidden rounded-md border border-slate-800 group-hover:border-amber-500/40 flex-shrink-0 w-11 h-16 bg-slate-900 flex items-center justify-center"
                             title="Ver carta en detalle"
                           >
@@ -435,12 +435,19 @@ Analizo tu comandante, las sinergias del mazo y tu presupuesto para sugerirte ca
                             </div>
                           </div>
 
-                          <div
-                            className="flex-1 min-w-0 cursor-pointer"
-                            onClick={() => handleCardClick(rec)}
-                          >
+                          <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-amber-300 hover:underline truncate">
+                              <span
+                                onClick={() => handleCardClick(rec)}
+                                onMouseEnter={(e) =>
+                                  onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
+                                }
+                                onMouseMove={(e) =>
+                                  onCardHover && onCardHover(rec.scryfallData, rec.cardName, e)
+                                }
+                                onMouseLeave={() => onCardLeave && onCardLeave()}
+                                className="font-bold text-amber-300 hover:underline truncate cursor-pointer"
+                              >
                                 {rec.cardName}
                               </span>
                               <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/70 px-1.5 py-0.2 rounded border border-emerald-800/40">

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { X, ExternalLink, Tag, ShieldCheck } from 'lucide-react';
 import { ScryfallCard } from '../types';
 import { getCardImageUrl } from '../services/scryfallService';
@@ -11,6 +11,16 @@ interface CardModalProps {
 
 export const CardModal: React.FC<CardModalProps> = ({ card, onClose }) => {
   const { currency, getCardPriceInCurrency, formatAmountInCurrency } = useCurrency();
+
+  useEffect(() => {
+    if (!card) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [card, onClose]);
+
   if (!card) return null;
 
   const imageUrl = getCardImageUrl(card);
@@ -24,8 +34,14 @@ export const CardModal: React.FC<CardModalProps> = ({ card, onClose }) => {
   });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-      <div className="bg-[#141724] border border-mtg-border rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl flex flex-col md:flex-row relative">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[#141724] border border-mtg-border rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl flex flex-col md:flex-row relative"
+      >
         <button
           onClick={onClose}
           className="absolute top-3 right-3 text-slate-400 hover:text-white bg-slate-900/60 p-1.5 rounded-full z-10"

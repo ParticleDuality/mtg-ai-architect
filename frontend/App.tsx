@@ -102,12 +102,14 @@ export default function App() {
   const [errorDetails, setErrorDetails] = useState<string | undefined>(undefined);
   const [recentlyAddedCardIds, setRecentlyAddedCardIds] = useState<Set<string>>(new Set());
   const [deckImportVersion, setDeckImportVersion] = useState(0);
-  const [undoAction, setUndoAction] = useState<{
-    label: string;
-    previousCards: DeckCard[];
-    previousRecommendations?: CardRecommendation[];
-  } | null>(null);
-  const undoTimerRef = useRef<number | null>(null);
+  const [undoStack, setUndoStack] = useState<
+    Array<{
+      id: string;
+      label: string;
+      previousCards: DeckCard[];
+      previousRecommendations?: CardRecommendation[];
+    }>
+  >([]);
   const sampleInitRef = useRef(false);
   const tourAutoStartedRef = useRef(false);
 
@@ -116,25 +118,29 @@ export default function App() {
     previousCards: DeckCard[],
     previousRecommendations?: CardRecommendation[]
   ) => {
-    setUndoAction({ label, previousCards, previousRecommendations });
-    if (undoTimerRef.current) {
-      window.clearTimeout(undoTimerRef.current);
-    }
-    undoTimerRef.current = window.setTimeout(() => {
-      setUndoAction(null);
-    }, 9000);
+    setUndoStack((prev) =>
+      [
+        ...prev,
+        {
+          id: `undo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label,
+          previousCards,
+          previousRecommendations
+        }
+      ].slice(-15)
+    );
   };
 
   const handleUndo = () => {
-    if (!undoAction) return;
-    setDeck((prev) => ({ ...prev, cards: undoAction.previousCards }));
-    if (undoAction.previousRecommendations) {
-      setLatestRecommendations(undoAction.previousRecommendations);
-    }
-    setUndoAction(null);
-    if (undoTimerRef.current) {
-      window.clearTimeout(undoTimerRef.current);
-    }
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setDeck((curr) => ({ ...curr, cards: last.previousCards }));
+      if (last.previousRecommendations) {
+        setLatestRecommendations(last.previousRecommendations);
+      }
+      return prev.slice(0, -1);
+    });
   };
 
   const handleStartTour = () => {
@@ -299,6 +305,7 @@ export default function App() {
     setReasonIfEmpty(undefined);
     setErrorDetails(undefined);
     setRecentlyAddedCardIds(new Set());
+    setUndoStack([]);
     setDeckImportVersion((v) => v + 1);
   };
 
@@ -998,23 +1005,32 @@ export default function App() {
 
       <CardModal card={previewCard} onClose={() => setPreviewCard(null)} />
 
-      {/* Global Undo Toast for any deck change */}
-      {undoAction && (
+      {/* Global Stacked Undo Toast for deck changes */}
+      {undoStack.length > 0 && (
         <div className="fixed bottom-4 right-4 z-50 bg-[#161a2b]/95 border border-amber-500/60 text-slate-100 px-3.5 py-2.5 rounded-xl shadow-2xl backdrop-blur flex items-center gap-3 text-xs max-w-[90vw]">
-          <span className="truncate max-w-[260px] text-slate-200">{undoAction.label}</span>
+          <div className="min-w-0">
+            <span className="block truncate max-w-[240px] text-slate-200 font-medium">
+              {undoStack[undoStack.length - 1].label}
+            </span>
+            {undoStack.length > 1 && (
+              <span className="text-[10px] text-amber-300/80 font-mono">
+                {undoStack.length} cambios en historial
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={handleUndo}
             className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg flex items-center gap-1 transition flex-shrink-0"
           >
             <Undo2 className="w-3.5 h-3.5" />
-            <span>Deshacer</span>
+            <span>Deshacer{undoStack.length > 1 ? ` (${undoStack.length})` : ''}</span>
           </button>
           <button
             type="button"
-            onClick={() => setUndoAction(null)}
+            onClick={() => setUndoStack([])}
             className="text-slate-400 hover:text-white p-0.5 transition"
-            title="Cerrar aviso"
+            title="Descartar historial de deshacer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
