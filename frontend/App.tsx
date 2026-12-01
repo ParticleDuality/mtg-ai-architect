@@ -8,7 +8,9 @@ import {
   Crown,
   Share2,
   Compass,
-  HelpCircle
+  HelpCircle,
+  Undo2,
+  X
 } from 'lucide-react';
 import {
   DeckState,
@@ -25,7 +27,7 @@ import {
   getCardImageUrl,
   parseCategoryFromType
 } from './services/scryfallService';
-import { askCommanderAgent } from './services/geminiAgentService';
+import { askCommanderAgent, recalculateSwapTarget } from './services/geminiAgentService';
 import { DeckListView } from './components/DeckListView';
 import { DeckImportModal } from './components/DeckImportModal';
 import { DeckExportModal } from './components/DeckExportModal';
@@ -38,6 +40,7 @@ import { BudgetControlPanel } from './components/BudgetControlPanel';
 import { AgentDevDebugPanel } from './components/AgentDevDebugPanel';
 import { CurrencyCode, useCurrency } from './contexts/CurrencyContext';
 import { hasCompletedCommanderTour, startCommanderTour } from './services/productTourService';
+import { extractDeckSynergyProfile } from './services/synergyTagService';
 
 const DeckAnalyticsPanel = lazy(() =>
   import('./components/DeckAnalyticsPanel').then((m) => ({ default: m.DeckAnalyticsPanel }))
@@ -92,13 +95,47 @@ export default function App() {
   const [edhrecData, setEdhrecData] = useState<EdhrecCommanderData | undefined>(undefined);
   const [isRethinking, setIsRethinking] = useState(false);
   const [isChatBusy, setIsChatBusy] = useState(false);
+  const [recalculatingSwapCard, setRecalculatingSwapCard] = useState<string | null>(null);
+  const [rejectedSwapCuts, setRejectedSwapCuts] = useState<Record<string, string[]>>({});
   const [hasAnalyzed, setHasAnalyzed] = useState(false);
   const [reasonIfEmpty, setReasonIfEmpty] = useState<string | undefined>(undefined);
   const [errorDetails, setErrorDetails] = useState<string | undefined>(undefined);
   const [recentlyAddedCardIds, setRecentlyAddedCardIds] = useState<Set<string>>(new Set());
   const [deckImportVersion, setDeckImportVersion] = useState(0);
+  const [undoAction, setUndoAction] = useState<{
+    label: string;
+    previousCards: DeckCard[];
+    previousRecommendations?: CardRecommendation[];
+  } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
   const sampleInitRef = useRef(false);
   const tourAutoStartedRef = useRef(false);
+
+  const registerUndo = (
+    label: string,
+    previousCards: DeckCard[],
+    previousRecommendations?: CardRecommendation[]
+  ) => {
+    setUndoAction({ label, previousCards, previousRecommendations });
+    if (undoTimerRef.current) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoAction(null);
+    }, 9000);
+  };
+
+  const handleUndo = () => {
+    if (!undoAction) return;
+    setDeck((prev) => ({ ...prev, cards: undoAction.previousCards }));
+    if (undoAction.previousRecommendations) {
+      setLatestRecommendations(undoAction.previousRecommendations);
+    }
+    setUndoAction(null);
+    if (undoTimerRef.current) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+  };
 
   const handleStartTour = () => {
     setActiveTab('deck');
@@ -169,6 +206,7 @@ export default function App() {
   // Calculate real-time mainboard deck cost in USD (for agent/budget math) and in active currency (for UI)
   const currentTotalDeckPriceUsd = getDeckTotalInCurrency(mainboardCards, 'USD');
   const currentTotalDeckPriceInCurrency = getDeckTotalInCurrency(mainboardCards, currency);
+  const synergyProfile = extractDeckSynergyProfile(deck.commander, deck.objective);
 
   // Set default sample deck if empty on first visit (StrictMode-safe with ref, zero AbortController)
   useEffect(() => {
@@ -265,6 +303,7 @@ export default function App() {
   };
 
   const handleAddCard = (newCard: DeckCard) => {
+    registerUndo(`Agregada: ${newCard.name}`, deck.cards);
     setDeck((prev) => {
       const existing = prev.cards.find(
         (c) =>
@@ -296,6 +335,10 @@ export default function App() {
   };
 
   const handleRemoveCard = (cardId: string) => {
+    const target = deck.cards.find((c) => c.id === cardId);
+    if (target) {
+      registerUndo(`Eliminada: ${target.name}`, deck.cards);
+    }
     setDeck((prev) => ({
       ...prev,
       cards: prev.cards.filter((c) => c.id !== cardId)
@@ -303,6 +346,10 @@ export default function App() {
   };
 
   const handleUpdateQuantity = (cardId: string, delta: number) => {
+    const target = deck.cards.find((c) => c.id === cardId);
+    if (target) {
+      registerUndo(`Cantidad actualizada: ${target.name}`, deck.cards);
+    }
     setDeck((prev) => ({
       ...prev,
       cards: prev.cards
@@ -318,6 +365,13 @@ export default function App() {
   };
 
   const handleToggleSideboard = (cardId: string) => {
+    const target = deck.cards.find((c) => c.id === cardId);
+    if (target) {
+      registerUndo(
+        `${target.name} → ${target.isSideboard ? 'Mainboard' : 'Sideboard'}`,
+        deck.cards
+      );
+    }
     setDeck((prev) => ({
       ...prev,
       cards: prev.cards.map((c) => {
@@ -346,6 +400,14 @@ export default function App() {
   };
 
   const handleApplyRecommendation = (rec: CardRecommendation) => {
+    registerUndo(
+      rec.replacesCardName
+        ? `Swap: ${rec.replacesCardName} → ${rec.cardName}`
+        : `Agregada: ${rec.cardName}`,
+      deck.cards,
+      latestRecommendations
+    );
+
     let updatedCards = [...deck.cards];
     if (rec.replacesCardName) {
       updatedCards = updatedCards.filter(
@@ -366,6 +428,7 @@ export default function App() {
           ? {
               ...c,
               isSideboard: false,
+              swappedFrom: rec.replacesCardName || c.swappedFrom,
               category: parseCategoryFromType(c.scryfallData?.type_line)
             }
           : c
@@ -381,6 +444,7 @@ export default function App() {
           quantity: 1,
           scryfallData: scry,
           isSideboard: false,
+          swappedFrom: rec.replacesCardName || undefined,
           category: parseCategoryFromType(scry?.type_line)
         });
       }
@@ -401,6 +465,41 @@ export default function App() {
     }, 6000);
 
     setLatestRecommendations((prev) => prev.filter((r) => r.cardName !== rec.cardName));
+  };
+
+  const handleRecalculateSwap = async (rec: CardRecommendation) => {
+    if (recalculatingSwapCard || isRethinking || isChatBusy) return;
+    const key = rec.cardName.toLowerCase();
+    const prevRejected = rejectedSwapCuts[key] || [];
+    const nextRejected = rec.replacesCardName
+      ? Array.from(new Set([...prevRejected, rec.replacesCardName]))
+      : prevRejected;
+
+    setRecalculatingSwapCard(rec.cardName);
+    try {
+      const res = await recalculateSwapTarget({
+        deckState: deck,
+        recommendation: rec,
+        rejectedCutNames: nextRejected
+      });
+      if (res.replacesCardName) {
+        setRejectedSwapCuts((prev) => ({ ...prev, [key]: nextRejected }));
+        setLatestRecommendations((prev) =>
+          prev.map((r) =>
+            r.cardName === rec.cardName
+              ? {
+                  ...r,
+                  replacesCardName: res.replacesCardName,
+                  reason: res.reason || r.reason,
+                  manaBaseWarning: res.manaBaseWarning
+                }
+              : r
+          )
+        );
+      }
+    } finally {
+      setRecalculatingSwapCard(null);
+    }
   };
 
   // Trigger recommendation generation or rethink from the RecommendationsTab
@@ -483,6 +582,7 @@ export default function App() {
   };
 
   const handleApplyBalancedLands = (balancedDeckCards: DeckCard[]) => {
+    registerUndo('Base de tierras equilibrada', deck.cards);
     setDeck((prev) => ({
       ...prev,
       cards: balancedDeckCards
@@ -707,6 +807,24 @@ export default function App() {
                   </span>
                 </div>
               </div>
+
+              {/* Subtle Synergy Tags derived from Strategy or Commander */}
+              {synergyProfile.tags.length > 0 && (
+                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5 pt-1">
+                  <span className="text-[10px] text-slate-500">
+                    {synergyProfile.source === 'strategy' ? 'Sinergia (estrategia):' : 'Sinergia (comandante):'}
+                  </span>
+                  {synergyProfile.tags.map((tag) => (
+                    <span
+                      key={tag.id}
+                      className="text-[10px] bg-slate-800/80 text-amber-200/85 border border-slate-700/80 px-2 py-0.5 rounded-full font-mono"
+                      title={tag.otagLabel}
+                    >
+                      {tag.label}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -776,6 +894,7 @@ export default function App() {
                 viewMode={deck.viewMode || 'text'}
                 onChangeViewMode={handleChangeViewMode}
                 recentlyAddedCardIds={recentlyAddedCardIds}
+                synergyProfile={synergyProfile}
               />
             )}
 
@@ -790,6 +909,8 @@ export default function App() {
                 onCardHover={handleCardHover}
                 onCardLeave={handleCardLeave}
                 onForceRethink={(themeSlug) => handleForceRethink(undefined, themeSlug)}
+                onRecalculateSwap={handleRecalculateSwap}
+                recalculatingSwapCard={recalculatingSwapCard}
                 isRethinking={isRethinking || isChatBusy}
                 hasAnalyzed={hasAnalyzed}
                 reasonIfEmpty={reasonIfEmpty}
@@ -820,7 +941,10 @@ export default function App() {
         </div>
 
         {/* Right Column: Interactive AI Agent Chat Drawer */}
-        <div data-tour="agent-chat" className="w-full lg:w-[420px] flex-shrink-0 h-[680px] sticky top-20">
+        <div
+          data-tour="agent-chat"
+          className="w-full lg:w-[420px] flex-shrink-0 h-[min(680px,calc(100vh-6rem))] min-h-[420px] lg:sticky lg:top-20"
+        >
           <AgentChatDrawer
             key={deckImportVersion}
             deckState={deck}
@@ -873,6 +997,29 @@ export default function App() {
       />
 
       <CardModal card={previewCard} onClose={() => setPreviewCard(null)} />
+
+      {/* Global Undo Toast for any deck change */}
+      {undoAction && (
+        <div className="fixed bottom-4 right-4 z-50 bg-[#161a2b]/95 border border-amber-500/60 text-slate-100 px-3.5 py-2.5 rounded-xl shadow-2xl backdrop-blur flex items-center gap-3 text-xs max-w-[90vw]">
+          <span className="truncate max-w-[260px] text-slate-200">{undoAction.label}</span>
+          <button
+            type="button"
+            onClick={handleUndo}
+            className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg flex items-center gap-1 transition flex-shrink-0"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>Deshacer</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setUndoAction(null)}
+            className="text-slate-400 hover:text-white p-0.5 transition"
+            title="Cerrar aviso"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {import.meta.env.DEV && <AgentDevDebugPanel />}
     </div>
