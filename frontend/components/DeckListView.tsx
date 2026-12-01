@@ -32,6 +32,7 @@ import {
 } from '../services/scryfallService';
 import { CardAutocompleteInput } from './CardAutocompleteInput';
 import { useCurrency } from '../contexts/CurrencyContext';
+import { DeckSynergyProfile } from '../services/synergyTagService';
 
 interface DeckListViewProps {
   cards: DeckCard[];
@@ -49,6 +50,7 @@ interface DeckListViewProps {
   viewMode?: DeckViewMode;
   onChangeViewMode?: (mode: DeckViewMode) => void;
   recentlyAddedCardIds?: Set<string>;
+  synergyProfile?: DeckSynergyProfile;
 }
 
 interface QuickTagOption {
@@ -127,7 +129,8 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
   budgetConstraint,
   viewMode = 'text',
   onChangeViewMode,
-  recentlyAddedCardIds = new Set()
+  recentlyAddedCardIds = new Set(),
+  synergyProfile
 }) => {
   const { currency, formatCardPrice, getDeckTotalInCurrency, formatAmountInCurrency } = useCurrency();
   const [searchQuery, setSearchQuery] = useState('');
@@ -136,6 +139,7 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
   const [tagError, setTagError] = useState<string | null>(null);
   const [isTagLoading, setIsTagLoading] = useState(false);
   const [addAsSideboard, setAddAsSideboard] = useState(false);
+  const [useSynergyFilter, setUseSynergyFilter] = useState(true);
 
   // Separate mainboard from sideboard
   const mainboardCards = cards.filter(c => !c.isSideboard);
@@ -191,21 +195,58 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
         ? budgetConstraint.maxPerCardUsd
         : undefined;
 
-      const results = await searchByOracleTag({
-        otag: tag.otag,
-        colors: commander?.color_identity,
-        budgetMaxUsd: budgetCap,
-        limit: 24
-      });
+      const deckLowerNames = new Set(cards.map((c) => c.name.toLowerCase()));
+      const synergyClause =
+        useSynergyFilter && synergyProfile?.combinedClause ? synergyProfile.combinedClause : '';
 
-      const deckLowerNames = new Set(cards.map(c => c.name.toLowerCase()));
-      const filtered = results.filter(c => !deckLowerNames.has(c.name.toLowerCase()));
+      let results: ScryfallCard[] = [];
+      if (tag.id === 'deck-synergy' && synergyProfile?.combinedClause) {
+        results = await searchByOracleTag({
+          otag: synergyProfile.combinedClause,
+          colors: commander?.color_identity,
+          budgetMaxUsd: budgetCap,
+          limit: 24
+        });
+      } else if (synergyClause) {
+        // Try combining the role tag with the deck's strategy/commander synergy first
+        results = await searchByOracleTag({
+          otag: `${tag.otag} ${synergyClause}`,
+          colors: commander?.color_identity,
+          budgetMaxUsd: budgetCap,
+          limit: 24
+        });
+        const filteredSynergy = results.filter((c) => !deckLowerNames.has(c.name.toLowerCase()));
+        if (filteredSynergy.length < 4) {
+          // Graceful fallback to broader role search so results are never empty
+          const broader = await searchByOracleTag({
+            otag: tag.otag,
+            colors: commander?.color_identity,
+            budgetMaxUsd: budgetCap,
+            limit: 24
+          });
+          const seen = new Set(filteredSynergy.map((c) => c.name.toLowerCase()));
+          results = [
+            ...filteredSynergy,
+            ...broader.filter((c) => !deckLowerNames.has(c.name.toLowerCase()) && !seen.has(c.name.toLowerCase()))
+          ];
+        } else {
+          results = filteredSynergy;
+        }
+      } else {
+        results = await searchByOracleTag({
+          otag: tag.otag,
+          colors: commander?.color_identity,
+          budgetMaxUsd: budgetCap,
+          limit: 24
+        });
+      }
+
+      const filtered = results.filter((c) => !deckLowerNames.has(c.name.toLowerCase()));
       setTagResults(filtered);
     } catch (err: any) {
-      const status = err?.status ?? 'N/A';
       const msg = err?.message || String(err);
-      console.error('Error buscando tag Scryfall:', err);
-      setTagError(`Error Scryfall (status: ${status}): ${msg}`);
+      console.error('Error buscando cartas rápidas:', err);
+      setTagError(`No se pudieron cargar sugerencias: ${msg}`);
       setTagResults([]);
     } finally {
       setIsTagLoading(false);
@@ -279,6 +320,14 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
           {isRecent && (
             <span className="bg-emerald-500 text-slate-950 font-black px-1.5 py-0.5 rounded text-[8px] uppercase tracking-wider shadow flex items-center gap-0.5">
               <Sparkle className="w-2.5 h-2.5" /> Nueva
+            </span>
+          )}
+          {card.swappedFrom && (
+            <span
+              className="bg-indigo-950/90 text-indigo-200 border border-indigo-600/60 font-bold px-1.5 py-0.5 rounded text-[8px] font-mono shadow"
+              title={`Ingresó por swap reemplazando a ${card.swappedFrom}`}
+            >
+              ↺ Swap
             </span>
           )}
         </div>
@@ -531,20 +580,61 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
 
       {/* QUICK-SEARCH ORACLE TAGS BAR */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-[11px]">
+        <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
           <span className="font-semibold text-slate-300 flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-            Búsqueda Rápida en Scryfall (Sin duplicados del mazo):
+            Búsqueda Rápida por Rol (Sin duplicados):
           </span>
-          <span className="text-[10px] text-slate-400 font-mono">
-            Filtro:{' '}
-            <strong className="text-amber-300">
-              {commander?.color_identity?.length ? commander.color_identity.join('') : 'Incoloro'}
-            </strong>
-          </span>
+          <div className="flex items-center gap-2">
+            {synergyProfile && synergyProfile.tags.length > 0 && (
+              <label
+                className="flex items-center gap-1 text-[10px] text-amber-200/90 cursor-pointer select-none"
+                title="Prioriza cartas que coincidan con la estrategia o el comandante del mazo"
+              >
+                <input
+                  type="checkbox"
+                  checked={useSynergyFilter}
+                  onChange={(e) => setUseSynergyFilter(e.target.checked)}
+                  className="accent-amber-500 rounded"
+                />
+                <span>Priorizar sinergia del mazo</span>
+              </label>
+            )}
+            <span className="text-[10px] text-slate-400 font-mono">
+              Identidad:{' '}
+              <strong className="text-amber-300">
+                {commander?.color_identity?.length ? commander.color_identity.join('') : 'Incoloro'}
+              </strong>
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {synergyProfile?.combinedClause && (
+            <button
+              type="button"
+              onClick={() =>
+                handleTagClick({
+                  id: 'deck-synergy',
+                  label: 'Sinergia del Mazo',
+                  otag: synergyProfile.combinedClause,
+                  icon: <Sparkles className="w-3.5 h-3.5" />,
+                  description: `Cartas alineadas con ${synergyProfile.tags.map((t) => t.label).join(', ')}`,
+                  badgeColor:
+                    'hover:border-amber-400/80 text-amber-300 bg-amber-950/40 border-amber-700/60'
+                })
+              }
+              title={`Buscar cartas de sinergia: ${synergyProfile.tags.map((t) => t.label).join(', ')}`}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition select-none ${
+                activeTag?.id === 'deck-synergy'
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-md shadow-amber-900/30'
+                  : 'hover:border-amber-400/80 text-amber-300 bg-amber-950/40 border-amber-700/60'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Sinergia del Mazo</span>
+            </button>
+          )}
           {QUICK_TAGS.map((tag) => {
             const isSelected = activeTag?.id === tag.id;
             return (
@@ -561,7 +651,6 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
               >
                 {tag.icon}
                 <span>{tag.label}</span>
-                <span className="text-[9px] font-mono opacity-80 hidden sm:inline">({tag.otag})</span>
               </button>
             );
           })}
@@ -767,6 +856,15 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
                               </span>
                             )}
 
+                            {card.swappedFrom && (
+                              <span
+                                className="text-[9px] bg-indigo-950/70 text-indigo-300/90 border border-indigo-800/50 px-1.5 py-0.2 rounded font-mono flex-shrink-0"
+                                title={`Ingresó por swap reemplazando a ${card.swappedFrom}`}
+                              >
+                                ↺ Swap
+                              </span>
+                            )}
+
                             {isCmdr && (
                               <span className="text-[9px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1 rounded uppercase font-bold flex-shrink-0">
                                 Comandante
@@ -845,6 +943,14 @@ export const DeckListView: React.FC<DeckListViewProps> = ({
                           <div className="flex items-center gap-1.5 truncate">
                             <span className="font-mono text-slate-500 text-[10px] w-3">{card.quantity}</span>
                             <span className="truncate text-slate-200 group-hover:text-amber-300 font-medium">{card.name}</span>
+                            {card.swappedFrom && (
+                              <span
+                                className="text-[8px] text-indigo-300/90 font-mono flex-shrink-0"
+                                title={`Ingresó por swap reemplazando a ${card.swappedFrom}`}
+                              >
+                                ↺
+                              </span>
+                            )}
                             {isRecent && <span className="text-[8px] text-amber-400 font-bold">*</span>}
                           </div>
                           <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400" onClick={(e) => e.stopPropagation()}>
