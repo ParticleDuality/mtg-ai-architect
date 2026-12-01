@@ -28,6 +28,7 @@ const PORT = process?.env?.PORT || process?.env?.API_BACKEND_PORT || 5000;
 const IS_DEV = process?.env?.NODE_ENV !== 'production';
 const API_BACKEND_HOST = process?.env?.API_BACKEND_HOST || (IS_DEV ? "127.0.0.1" : "0.0.0.0");
 const INVITE_ACCESS_CODE = (process?.env?.INVITE_ACCESS_CODE || '').trim();
+const BYPASS_QUOTA_FOR_INVITE_CODE = process?.env?.BYPASS_QUOTA_FOR_INVITE_CODE === 'true';
 
 function isValidInviteCode(candidate) {
   if (!INVITE_ACCESS_CODE) return true;
@@ -36,6 +37,14 @@ function isValidInviteCode(candidate) {
   const receivedBuf = Buffer.from(candidate.trim(), 'utf8');
   if (expectedBuf.length !== receivedBuf.length) return false;
   return crypto.timingSafeEqual(expectedBuf, receivedBuf);
+}
+
+function hasInviteQuotaBypass(req) {
+  return Boolean(
+    BYPASS_QUOTA_FOR_INVITE_CODE &&
+      INVITE_ACCESS_CODE &&
+      isValidInviteCode(req.headers['x-invite-code'])
+  );
 }
 
 const authVerifyLimiter = rateLimit({
@@ -142,11 +151,14 @@ function getQuotaSnapshotForIp(ip) {
   };
 }
 
-function setQuotaHeaders(res, snapshot) {
+function setQuotaHeaders(res, snapshot, unlimited = false) {
   res.setHeader('X-Quota-Limit', String(snapshot.limit));
   res.setHeader('X-Quota-Remaining', String(snapshot.remaining));
   res.setHeader('X-Quota-Reset', snapshot.resetAt);
   res.setHeader('X-Quota-Global-Remaining', String(snapshot.globalRemaining));
+  if (unlimited) {
+    res.setHeader('X-Quota-Unlimited', 'true');
+  }
 }
 
 function checkAndConsumeQuota(req, res) {
@@ -155,6 +167,13 @@ function checkAndConsumeQuota(req, res) {
   const now = Date.now();
   const nextMidnightIso = getNextUtcMidnightIso();
   const secondsToMidnight = Math.max(1, Math.ceil((new Date(nextMidnightIso).getTime() - now) / 1000));
+
+  // Pre-launch friends beta bypass: skip per-minute & daily request caps when valid invite code is used
+  if (hasInviteQuotaBypass(req)) {
+    const snap = getQuotaSnapshotForIp(ip);
+    setQuotaHeaders(res, snap, true);
+    return { ip, snapshot: snap, unlimited: true };
+  }
 
   // 1. Check global daily token kill-switch
   if (globalDailyTokens >= AI_GLOBAL_DAILY_TOKENS) {
@@ -234,8 +253,9 @@ app.get('/api-quota', (req, res) => {
   }
   const ip = getClientIp(req);
   const snapshot = getQuotaSnapshotForIp(ip);
-  setQuotaHeaders(res, snapshot);
-  res.json(snapshot);
+  const unlimited = hasInviteQuotaBypass(req);
+  setQuotaHeaders(res, snapshot, unlimited);
+  res.json({ ...snapshot, unlimited });
 });
 
 // IMPORTANT: Vertex AI Studio Rate Limiting (coarse safety net)

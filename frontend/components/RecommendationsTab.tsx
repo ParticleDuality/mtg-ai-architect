@@ -121,7 +121,7 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {quota.loaded && (
+          {quota.loaded && !quota.unlimited && (
             <span
               className={`text-[11px] font-mono font-semibold px-2.5 py-1 rounded-lg border ${
                 quota.remaining === 0

@@ -104,6 +104,7 @@
         const qRemaining = proxyResponse.headers.get('x-quota-remaining');
         const qReset = proxyResponse.headers.get('x-quota-reset');
         const qGlobal = proxyResponse.headers.get('x-quota-global-remaining');
+        const qUnlimited = proxyResponse.headers.get('x-quota-unlimited') === 'true';
         if (qLimit !== null && qRemaining !== null) {
           window.dispatchEvent(
             new CustomEvent('mtg-quota-update', {
@@ -111,7 +112,8 @@
                 limit: parseInt(qLimit, 10),
                 remaining: parseInt(qRemaining, 10),
                 resetAt: qReset || undefined,
-                globalRemaining: qGlobal !== null ? parseInt(qGlobal, 10) : undefined
+                globalRemaining: qGlobal !== null ? parseInt(qGlobal, 10) : undefined,
+                unlimited: qUnlimited
               }
             })
           );

@@ -3,6 +3,7 @@ export interface QuotaStatus {
   remaining: number;
   resetAt?: string;
   globalRemaining?: number;
+  unlimited?: boolean;
   loaded: boolean;
 }
 
@@ -59,7 +60,8 @@ export async function refreshQuotaStatus(): Promise<QuotaStatus> {
           limit: data.limit,
           remaining: data.remaining,
           resetAt: data.resetAt,
-          globalRemaining: data.globalRemaining
+          globalRemaining: data.globalRemaining,
+          unlimited: Boolean(data.unlimited)
         });
       }
     }
@@ -78,7 +80,8 @@ if (typeof window !== 'undefined') {
         limit: detail.limit,
         remaining: detail.remaining,
         resetAt: detail.resetAt,
-        globalRemaining: detail.globalRemaining
+        globalRemaining: detail.globalRemaining,
+        unlimited: Boolean(detail.unlimited)
       });
     }
   });

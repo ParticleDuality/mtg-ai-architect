@@ -344,7 +344,7 @@ Analizo tu comandante, las sinergias del mazo y tu presupuesto para sugerirte ca
           <div>
             <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2 flex-wrap">
               Urza EDH Architect
-              {quota.loaded && (
+              {quota.loaded && !quota.unlimited && (
                 <span
                   className={`text-[10px] px-1.5 py-0.5 rounded font-mono border ${
                     quota.remaining === 0
