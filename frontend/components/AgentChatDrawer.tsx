@@ -192,6 +192,7 @@ Analizo tu comandante, las sinergias del mazo y tu presupuesto para sugerirte ca
                       ? {
                           ...r,
                           replacesCardName: res.replacesCardName,
+                          replacesCardData: res.replacesCardData,
                           reason: res.reason || r.reason,
                           manaBaseWarning: res.manaBaseWarning
                         }

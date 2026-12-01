@@ -413,17 +413,23 @@ export async function askCommanderAgent(params: {
   excludedCardNames?: string[];
   themeSlug?: string;
   source?: 'chat' | 'recommendations';
+  swapMode?: boolean;
 }): Promise<CommanderAgentResult> {
   const source = params.source || 'chat';
+  const explicitSwapIntent =
+    Boolean(params.swapMode) ||
+    /\b(swap|swaps|corte|cortes|reemplaz|sacar|quitar|cambiar cartas|optimiz)\b/i.test(
+      params.userPrompt
+    );
   const startedAt = performance.now();
   const commanderDisplay = params.deckState.commander?.name || 'Comandante aún no definido';
   const canUseCache =
     !params.forceRethink && (!params.excludedCardNames || params.excludedCardNames.length === 0);
-  const cacheKey = buildAgentCacheKey({
+  const cacheKey = `${explicitSwapIntent ? 'SWAP' : 'ADD'}::${buildAgentCacheKey({
     deckState: params.deckState,
     userPrompt: params.userPrompt,
     themeSlug: params.themeSlug
-  });
+  })}`;
 
   if (canUseCache) {
     const cached = getCachedAgentResult(cacheKey);
@@ -495,7 +501,13 @@ export async function askCommanderAgent(params: {
     }
   }
 
-  const executionPromise = runCommanderAgentRequest(params, source, startedAt, canUseCache, cacheKey);
+  const executionPromise = runCommanderAgentRequest(
+    { ...params, swapMode: explicitSwapIntent },
+    source,
+    startedAt,
+    canUseCache,
+    cacheKey
+  );
 
   if (canUseCache) {
     inFlightAgentRequests.set(cacheKey, executionPromise);
@@ -519,6 +531,7 @@ async function runCommanderAgentRequest(
     excludedCardNames?: string[];
     themeSlug?: string;
     source?: 'chat' | 'recommendations';
+    swapMode?: boolean;
   },
   source: 'chat' | 'recommendations',
   startedAt: number,
@@ -905,8 +918,16 @@ ${excludedNote}
 FORMATO:
 1. Explicación breve y directa conectando con el comandante y el mazo (sin repetir la lista de cartas aquí).
 2. Lista 4-6 cartas (identidad ${colorIdentity}, sin duplicar el mazo principal, nombre exacto en inglés) usando exactamente este formato por línea:
-- **Nombre Exacto en Inglés** | Rol: [Rampa | Robo de cartas | Remoción | Limpieza | Sinergia Principal | Tierra | Finisher] | Reemplaza a: [Carta del mazo o Ninguna] — Explicación breve de sinergia.
-3. NO sugieras sacar tierras ni debilitar la base de maná (actualmente ${rc.lands} tierras) a menos que el usuario lo pida explícitamente o el mazo supere 40 tierras.
+- **Nombre Exacto en Inglés** | Rol: [Rampa | Robo de cartas | Remoción | Limpieza | Sinergia Principal | Tierra | Finisher] | Reemplaza a: [${
+  params.swapMode
+    ? 'Nombre EXACTO de una carta del mazo principal a sacar (NUNCA el comandante, NUNCA piezas de combo protegidas)'
+    : 'Ninguna'
+}] — Explicación breve de sinergia.
+3. ${
+  params.swapMode
+    ? `MODO SWAPS 1 A 1 ACTIVO: cada carta sugerida DEBE indicar en "Reemplaza a:" una carta real del mazo principal actual. NO sugieras sacar tierras ni debilitar la base de maná (actualmente ${rc.lands} tierras) salvo que el mazo supere 40 tierras.`
+    : `MODO ADICIONES: NO sugieras sacar cartas del mazo (escribe siempre "Reemplaza a: Ninguna"). NO debilites la base de maná (actualmente ${rc.lands} tierras).`
+}
 4. Si alguna carta del Sideboard encaja mejor en el principal, inclúyela.
 5. Añade 2-3 botones de seguimiento redactados SIEMPRE en primera persona como una petición directa y concreta del jugador hacia ti (UNA sola intención por línea, NUNCA preguntas con "o" ni dirigidas al jugador; ej. "Sugiéreme 4 cartas económicas de protección" o "Busca opciones de robo de cartas para mi estrategia") usando exactamente el formato:
 Sugerencia: [petición directa del jugador en español]`.trim();
@@ -1173,13 +1194,22 @@ Sugerencia: [petición directa del jugador en español]`.trim();
 
       const edhrecMetric = edhrecMetricsMap.get(canonicalName.toLowerCase());
 
-      // Check if replacing an outgoing card risks breaking the mana base
+      // Validate outgoing card against actual mainboard (prevent hallucinated or commander cuts)
+      let validatedReplacesName: string | undefined = undefined;
+      let replacesCardData: ScryfallCard | undefined = undefined;
       let manaBaseWarning: string | undefined = undefined;
-      if (rec.replacesCardName) {
+
+      if (params.swapMode && rec.replacesCardName) {
         const outgoingCard = mainboardCards.find(
-          (c) => c.name.toLowerCase() === rec.replacesCardName!.toLowerCase()
+          (c) =>
+            !c.isCommander &&
+            c.name.toLowerCase() !== commanderName.toLowerCase() &&
+            c.name.toLowerCase() === rec.replacesCardName!.toLowerCase()
         );
         if (outgoingCard) {
+          validatedReplacesName = outgoingCard.name;
+          replacesCardData = outgoingCard.scryfallData;
+
           const outType = (outgoingCard.scryfallData?.type_line || '').toLowerCase();
           const outOracle = (outgoingCard.scryfallData?.oracle_text || '').toLowerCase();
           const inType = (scryfallCard?.type_line || '').toLowerCase();
@@ -1205,7 +1235,8 @@ Sugerencia: [petición directa del jugador en español]`.trim();
         reason: rec.reason,
         synergyMechanic: rec.synergyMechanic,
         estimatedPriceUsd: scryfallCard?.prices?.usd ? `$${scryfallCard.prices.usd}` : 'N/D',
-        replacesCardName: rec.replacesCardName,
+        replacesCardName: validatedReplacesName,
+        replacesCardData,
         manaBaseWarning,
         roleCategory: rec.roleCategory,
         scryfallData: scryfallCard || undefined,
@@ -1384,6 +1415,7 @@ export async function recalculateSwapTarget(params: {
   rejectedCutNames: string[];
 }): Promise<{
   replacesCardName?: string;
+  replacesCardData?: ScryfallCard;
   reason?: string;
   manaBaseWarning?: string;
   error?: string;
@@ -1516,6 +1548,7 @@ RAZON: [Explicación breve en español de por qué ese corte mejora el mazo]`.tr
 
     return {
       replacesCardName: matchedDeckCard.name,
+      replacesCardData: matchedDeckCard.scryfallData,
       reason: reasonMatch?.[1]?.trim() || params.recommendation.reason,
       manaBaseWarning
     };

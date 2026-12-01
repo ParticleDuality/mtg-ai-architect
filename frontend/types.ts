@@ -107,6 +107,7 @@ export interface CardRecommendation {
   synergyMechanic: string;
   estimatedPriceUsd: string;
   replacesCardName?: string; // If it's a swap recommendation
+  replacesCardData?: ScryfallCard; // Local ScryfallCard of the outgoing card for 1-to-1 comparison
   manaBaseWarning?: string;  // Visible warning if this recommendation removes a land or weakens mana base
   roleCategory: 'Rampa' | 'Robo de cartas' | 'Remoción' | 'Limpieza' | 'Sinergia Principal' | 'Tierra' | 'Finisher';
   scryfallData?: ScryfallCard;

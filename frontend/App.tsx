@@ -95,9 +95,27 @@ export default function App() {
   const [edhrecData, setEdhrecData] = useState<EdhrecCommanderData | undefined>(undefined);
   const [isRethinking, setIsRethinking] = useState(false);
   const [isChatBusy, setIsChatBusy] = useState(false);
+  const [recommendationMode, setRecommendationMode] = useState<'add' | 'swap'>('add');
+  const [swapRemovedAction, setSwapRemovedAction] = useState<'sideboard' | 'remove'>(() => {
+    try {
+      const saved = localStorage.getItem('mtg_swap_removed_action');
+      return saved === 'remove' ? 'remove' : 'sideboard';
+    } catch {
+      return 'sideboard';
+    }
+  });
   const [recalculatingSwapCard, setRecalculatingSwapCard] = useState<string | null>(null);
   const [rejectedSwapCuts, setRejectedSwapCuts] = useState<Record<string, string[]>>({});
   const [hasAnalyzed, setHasAnalyzed] = useState(false);
+
+  const handleChangeSwapRemovedAction = (action: 'sideboard' | 'remove') => {
+    setSwapRemovedAction(action);
+    try {
+      localStorage.setItem('mtg_swap_removed_action', action);
+    } catch {
+      // Ignore storage errors
+    }
+  };
   const [reasonIfEmpty, setReasonIfEmpty] = useState<string | undefined>(undefined);
   const [errorDetails, setErrorDetails] = useState<string | undefined>(undefined);
   const [recentlyAddedCardIds, setRecentlyAddedCardIds] = useState<Set<string>>(new Set());
@@ -407,9 +425,11 @@ export default function App() {
   };
 
   const handleApplyRecommendation = (rec: CardRecommendation) => {
+    const outgoingActionLabel =
+      swapRemovedAction === 'sideboard' ? '(saliente a Sideboard)' : '(saliente eliminada)';
     registerUndo(
       rec.replacesCardName
-        ? `Swap: ${rec.replacesCardName} → ${rec.cardName}`
+        ? `Swap: ${rec.replacesCardName} → ${rec.cardName} ${outgoingActionLabel}`
         : `Agregada: ${rec.cardName}`,
       deck.cards,
       latestRecommendations
@@ -417,9 +437,44 @@ export default function App() {
 
     let updatedCards = [...deck.cards];
     if (rec.replacesCardName) {
-      updatedCards = updatedCards.filter(
-        (c) => c.name.toLowerCase() !== rec.replacesCardName!.toLowerCase()
-      );
+      const targetLower = rec.replacesCardName.toLowerCase();
+      if (swapRemovedAction === 'sideboard') {
+        const outgoingIdx = updatedCards.findIndex(
+          (c) => !c.isSideboard && c.name.toLowerCase() === targetLower
+        );
+        if (outgoingIdx !== -1) {
+          const outgoingCard = updatedCards[outgoingIdx];
+          if (outgoingCard.quantity > 1) {
+            updatedCards[outgoingIdx] = { ...outgoingCard, quantity: outgoingCard.quantity - 1 };
+            const existingSb = updatedCards.find(
+              (c) => c.isSideboard && c.name.toLowerCase() === targetLower
+            );
+            if (existingSb) {
+              updatedCards = updatedCards.map((c) =>
+                c.id === existingSb.id ? { ...c, quantity: c.quantity + 1 } : c
+              );
+            } else {
+              updatedCards.push({
+                ...outgoingCard,
+                id: `${outgoingCard.id}-sb-${Date.now()}`,
+                quantity: 1,
+                isSideboard: true,
+                category: 'Sideboard'
+              });
+            }
+          } else {
+            updatedCards[outgoingIdx] = {
+              ...outgoingCard,
+              isSideboard: true,
+              category: 'Sideboard'
+            };
+          }
+        }
+      } else {
+        updatedCards = updatedCards.filter(
+          (c) => !(!c.isSideboard && c.name.toLowerCase() === targetLower)
+        );
+      }
     }
 
     const scry = rec.scryfallData;
@@ -497,6 +552,7 @@ export default function App() {
               ? {
                   ...r,
                   replacesCardName: res.replacesCardName,
+                  replacesCardData: res.replacesCardData,
                   reason: res.reason || r.reason,
                   manaBaseWarning: res.manaBaseWarning
                 }
@@ -510,26 +566,39 @@ export default function App() {
   };
 
   // Trigger recommendation generation or rethink from the RecommendationsTab
-  const handleForceRethink = async (overrideDeckState?: DeckState, themeSlug?: string) => {
+  const handleForceRethink = async (
+    overrideDeckState?: DeckState,
+    themeSlug?: string,
+    overrideMode?: 'add' | 'swap'
+  ) => {
     if (isRethinking || isChatBusy) return;
     setIsRethinking(true);
     const activeDeck = overrideDeckState || deck;
+    const activeMode = overrideMode || recommendationMode;
+    const isSwapMode = activeMode === 'swap';
 
     try {
       const existingNames = latestRecommendations.map((r) => r.cardName);
-      const isRethinkRequest = hasAnalyzed && !themeSlug;
+      const isRethinkRequest = hasAnalyzed && !themeSlug && !overrideMode;
       const res = await askCommanderAgent({
         deckState: activeDeck,
         userPrompt: themeSlug
-          ? `Analiza mi mazo enfocándote en la temática EDHREC "${themeSlug}" y recomienda las mejores cartas dentro del presupuesto.`
-          : isRethinkRequest
-            ? 'Re-recomienda cartas diferentes con nuevas sinergias económicas.'
-            : 'Analiza mi mazo actual usando EDHREC y recomienda las mejores cartas sinérgicas dentro del presupuesto.',
+          ? isSwapMode
+            ? `Optimiza mi mazo proponiendo swaps 1 a 1 enfocados en la temática "${themeSlug}" dentro del presupuesto.`
+            : `Analiza mi mazo enfocándote en la temática "${themeSlug}" y recomienda las mejores cartas dentro del presupuesto.`
+          : isSwapMode
+            ? isRethinkRequest
+              ? 'Propón nuevos swaps 1 a 1 diferentes con nuevas sinergias económicas para optimizar el mazo.'
+              : 'Optimiza mi mazo actual proponiendo swaps 1 a 1 concretos (qué carta sacar y qué carta meter) dentro del presupuesto.'
+            : isRethinkRequest
+              ? 'Recomienda nuevamente cartas diferentes con nuevas sinergias económicas.'
+              : 'Analiza mi mazo actual y recomienda las mejores cartas sinérgicas dentro del presupuesto.',
         conversationHistory: [],
         forceRethink: isRethinkRequest,
         excludedCardNames: isRethinkRequest ? existingNames : undefined,
         themeSlug,
-        source: 'recommendations'
+        source: 'recommendations',
+        swapMode: isSwapMode
       });
       setLatestRecommendations(res.recommendations);
       setReasonIfEmpty(res.reasonIfEmpty);
@@ -918,6 +987,10 @@ export default function App() {
                 onForceRethink={(themeSlug) => handleForceRethink(undefined, themeSlug)}
                 onRecalculateSwap={handleRecalculateSwap}
                 recalculatingSwapCard={recalculatingSwapCard}
+                recommendationMode={recommendationMode}
+                onChangeRecommendationMode={(mode) => setRecommendationMode(mode)}
+                swapRemovedAction={swapRemovedAction}
+                onChangeSwapRemovedAction={handleChangeSwapRemovedAction}
                 isRethinking={isRethinking || isChatBusy}
                 hasAnalyzed={hasAnalyzed}
                 reasonIfEmpty={reasonIfEmpty}

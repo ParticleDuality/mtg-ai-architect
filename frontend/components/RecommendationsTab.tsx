@@ -40,6 +40,10 @@ interface RecommendationsTabProps {
   onForceRethink?: (themeSlug?: string) => void;
   onRecalculateSwap?: (rec: CardRecommendation) => void;
   recalculatingSwapCard?: string | null;
+  recommendationMode?: 'add' | 'swap';
+  onChangeRecommendationMode?: (mode: 'add' | 'swap') => void;
+  swapRemovedAction?: 'sideboard' | 'remove';
+  onChangeSwapRemovedAction?: (action: 'sideboard' | 'remove') => void;
   isRethinking?: boolean;
   hasAnalyzed?: boolean;
   reasonIfEmpty?: string;
@@ -59,13 +63,18 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
   onForceRethink,
   onRecalculateSwap,
   recalculatingSwapCard = null,
+  recommendationMode = 'add',
+  onChangeRecommendationMode,
+  swapRemovedAction = 'sideboard',
+  onChangeSwapRemovedAction,
   isRethinking = false,
   hasAnalyzed = false,
   reasonIfEmpty,
   errorDetails,
   edhrecData
 }) => {
-  const { formatCardPrice, formatUsdAmount } = useCurrency();
+  const { currency, formatCardPrice, formatUsdAmount, getCardPriceInCurrency, formatAmountInCurrency } =
+    useCurrency();
   const [quota, setQuota] = useState<QuotaStatus>(() => getQuotaStatus());
 
   useEffect(() => {
@@ -149,6 +158,72 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Mode Switcher (Adiciones vs. Swaps 1 a 1) & Outgoing Card Action Toggle */}
+      {(onChangeRecommendationMode || onChangeSwapRemovedAction) && (
+        <div className="bg-[#12141f] border border-mtg-border rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          {onChangeRecommendationMode && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-semibold text-slate-400">Modo:</span>
+              <div className="flex bg-[#0b0d14] p-0.5 rounded-lg border border-slate-800 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onChangeRecommendationMode('add')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition ${
+                    recommendationMode === 'add'
+                      ? 'bg-amber-500 text-slate-950 font-bold shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Sugerir adiciones
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeRecommendationMode('swap')}
+                  className={`px-2.5 py-1 rounded-md font-semibold flex items-center gap-1 transition ${
+                    recommendationMode === 'swap'
+                      ? 'bg-amber-500 text-slate-950 font-bold shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <ArrowRightLeft className="w-3 h-3" />
+                  <span>Optimizar / Swaps 1 a 1</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {onChangeSwapRemovedAction && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] text-slate-400">Al hacer swap:</span>
+              <div className="flex bg-[#0b0d14] p-0.5 rounded-lg border border-slate-800 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => onChangeSwapRemovedAction('sideboard')}
+                  className={`px-2 py-0.5 rounded font-semibold transition ${
+                    swapRemovedAction === 'sideboard'
+                      ? 'bg-purple-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Mover al Sideboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeSwapRemovedAction('remove')}
+                  className={`px-2 py-0.5 rounded font-semibold transition ${
+                    swapRemovedAction === 'remove'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Eliminar
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Themes / Archetypes Quick Filter if available */}
       {edhrecData?.ok && edhrecData.themes.length > 0 && onForceRethink && (
@@ -280,44 +355,154 @@ export const RecommendationsTab: React.FC<RecommendationsTabProps> = ({
                   <p className="text-[11px] text-slate-300 leading-relaxed">{rec.reason}</p>
                 </div>
 
-                {/* Swap Indicator + Recalculate Cut */}
-                {rec.replacesCardName && (
-                  <div className="flex items-center gap-1.5">
-                    <div
-                      onMouseEnter={(e) => {
-                        e.stopPropagation();
-                        onCardHover && onCardHover(undefined, rec.replacesCardName!, e);
-                      }}
-                      onMouseMove={(e) => {
-                        e.stopPropagation();
-                        onCardHover && onCardHover(undefined, rec.replacesCardName!, e);
-                      }}
-                      onMouseLeave={() => onCardLeave && onCardLeave()}
-                      className="flex-1 min-w-0 flex items-center gap-1.5 text-xs text-rose-300 bg-rose-950/30 border border-rose-900/40 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-rose-900/30"
-                    >
-                      <ArrowRightLeft className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
-                      <span className="truncate">
-                        Reemplaza a: <strong>{rec.replacesCardName}</strong>
-                      </span>
+                {/* Side-by-Side 1-to-1 Swap Comparison (Sale vs. Entra) + Recalculate Cut */}
+                {rec.replacesCardName && (() => {
+                  const outCard = rec.replacesCardData;
+                  const outThumb = outCard ? getCardImageUrl(outCard, 'small') : null;
+                  const inThumb = card ? getCardImageUrl(card, 'small') : null;
+                  const cmcDelta =
+                    typeof card?.cmc === 'number' && typeof outCard?.cmc === 'number'
+                      ? card.cmc - outCard.cmc
+                      : null;
+                  const inPriceVal = getCardPriceInCurrency(card, currency);
+                  const outPriceVal = getCardPriceInCurrency(outCard, currency);
+                  const priceDelta =
+                    inPriceVal !== null && outPriceVal !== null ? inPriceVal - outPriceVal : null;
+
+                  return (
+                    <div className="bg-[#0b0d15] border border-slate-800 rounded-xl p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                          <ArrowRightLeft className="w-3 h-3 text-amber-400" />
+                          Comparativa 1 a 1
+                        </span>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {cmcDelta !== null && (
+                            <span
+                              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                                cmcDelta < 0
+                                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800/50'
+                                  : cmcDelta > 0
+                                    ? 'bg-amber-950/70 text-amber-300 border-amber-800/50'
+                                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                              }`}
+                            >
+                              {cmcDelta > 0 ? `+${cmcDelta}` : cmcDelta} CMC
+                            </span>
+                          )}
+                          {priceDelta !== null && (
+                            <span
+                              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                                priceDelta <= 0
+                                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800/50'
+                                  : 'bg-slate-800 text-slate-300 border-slate-700'
+                              }`}
+                            >
+                              {priceDelta > 0 ? '+' : '-'}
+                              {formatAmountInCurrency(Math.abs(priceDelta), currency)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        {/* Outgoing card (Sale) */}
+                        <div
+                          onMouseEnter={(e) => {
+                            e.stopPropagation();
+                            onCardHover && onCardHover(outCard, rec.replacesCardName!, e);
+                          }}
+                          onMouseMove={(e) => {
+                            e.stopPropagation();
+                            onCardHover && onCardHover(outCard, rec.replacesCardName!, e);
+                          }}
+                          onMouseLeave={() => onCardLeave && onCardLeave()}
+                          onClick={() =>
+                            outCard
+                              ? onPreviewCard(outCard)
+                              : fetchCardByName(rec.replacesCardName!).then(
+                                  (c) => c && onPreviewCard(c)
+                                )
+                          }
+                          className="bg-rose-950/25 border border-rose-900/50 hover:border-rose-500/60 rounded-lg p-1.5 flex items-center gap-2 cursor-pointer transition"
+                        >
+                          {outThumb ? (
+                            <img
+                              src={outThumb}
+                              alt={rec.replacesCardName}
+                              className="w-8 h-11 object-cover rounded flex-shrink-0 opacity-85"
+                            />
+                          ) : (
+                            <div className="w-8 h-11 rounded bg-rose-950/60 border border-rose-900/50 flex items-center justify-center text-[8px] text-rose-300 font-mono flex-shrink-0">
+                              SALE
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <span className="text-[9px] font-bold uppercase text-rose-400 block">
+                              Sale
+                            </span>
+                            <span className="text-[11px] font-semibold text-rose-200 truncate block">
+                              {rec.replacesCardName}
+                            </span>
+                            <span className="text-[9px] font-mono text-slate-400">
+                              {typeof outCard?.cmc === 'number' ? `CMC ${outCard.cmc}` : ''}
+                              {formatCardPrice(outCard) ? ` · ${formatCardPrice(outCard)}` : ''}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Incoming card (Entra) */}
+                        <div
+                          onClick={() => handleInspectCard(rec)}
+                          className="bg-emerald-950/25 border border-emerald-800/50 hover:border-emerald-500/60 rounded-lg p-1.5 flex items-center gap-2 cursor-pointer transition"
+                        >
+                          {inThumb ? (
+                            <img
+                              src={inThumb}
+                              alt={rec.cardName}
+                              className="w-8 h-11 object-cover rounded flex-shrink-0"
+                            />
+                          ) : (
+                            <div className="w-8 h-11 rounded bg-emerald-950/60 border border-emerald-800/50 flex items-center justify-center text-[8px] text-emerald-300 font-mono flex-shrink-0">
+                              ENTRA
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <span className="text-[9px] font-bold uppercase text-emerald-400 block">
+                              Entra
+                            </span>
+                            <span className="text-[11px] font-semibold text-emerald-200 truncate block">
+                              {rec.cardName}
+                            </span>
+                            <span className="text-[9px] font-mono text-slate-400">
+                              {typeof card?.cmc === 'number' ? `CMC ${card.cmc}` : ''}
+                              {formatCardPrice(card) ? ` · ${formatCardPrice(card)}` : ''}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {onRecalculateSwap && (
+                        <button
+                          type="button"
+                          onClick={() => onRecalculateSwap(rec)}
+                          disabled={Boolean(recalculatingSwapCard) || isRethinking}
+                          className="w-full py-1 text-[10px] font-semibold text-slate-300 hover:text-amber-300 bg-slate-800/70 hover:bg-slate-800 border border-slate-700/80 rounded-lg flex items-center justify-center gap-1 transition disabled:opacity-50"
+                          title="Pedir a Urza otro corte alternativo para esta carta"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${
+                              recalculatingSwapCard === rec.cardName
+                                ? 'animate-spin text-amber-400'
+                                : ''
+                            }`}
+                          />
+                          <span>Proponer otro corte</span>
+                        </button>
+                      )}
                     </div>
-                    {onRecalculateSwap && (
-                      <button
-                        type="button"
-                        onClick={() => onRecalculateSwap(rec)}
-                        disabled={Boolean(recalculatingSwapCard) || isRethinking}
-                        className="px-2 py-1.5 text-[10px] font-semibold text-slate-300 hover:text-amber-300 bg-slate-800/80 hover:bg-slate-700 border border-slate-700 rounded-lg flex items-center gap-1 transition flex-shrink-0 disabled:opacity-50"
-                        title="Pedir a Urza otro corte alternativo para esta carta"
-                      >
-                        <RefreshCw
-                          className={`w-3 h-3 ${
-                            recalculatingSwapCard === rec.cardName ? 'animate-spin text-amber-400' : ''
-                          }`}
-                        />
-                        <span>Otro corte</span>
-                      </button>
-                    )}
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Mana-base impact warning before applying */}
                 {rec.manaBaseWarning && (
