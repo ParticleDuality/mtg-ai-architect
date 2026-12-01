@@ -1048,6 +1048,15 @@ export default function App() {
         </div>
       </main>
 
+      {/* Official Wizards of the Coast Fan Content Policy Disclaimer Footer */}
+      <footer className="border-t border-mtg-border/60 bg-[#0d1018] mt-8">
+        <div className="max-w-7xl mx-auto px-4 py-4 text-center text-[11px] text-slate-500 leading-relaxed">
+          Commander Architect is unofficial Fan Content permitted under the Fan Content Policy. Not
+          approved/endorsed by Wizards. Portions of the materials used are property of Wizards of
+          the Coast. ©Wizards of the Coast LLC.
+        </div>
+      </footer>
+
       {/* Modals */}
       <DeckImportModal
         isOpen={isImportModalOpen}
